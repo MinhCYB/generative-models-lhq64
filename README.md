@@ -1,6 +1,6 @@
 # Đề tài 4: So sánh Mô hình Sinh Ảnh — VAE, DCGAN và DDPM trên LHQ (64×64)
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MinhCYB/generative-models-lhq64/blob/main/notebooks/colab_pro_runner.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MinhCYB/generative-models-lhq64/blob/main/notebooks/colab_runner.ipynb)
 
 Bài tập lớn môn **Học sâu** (Đề tài 4): Tự cài đặt từ đầu 3 họ mô hình sinh ảnh (**Conv-VAE**, **DCGAN**, **DDPM/DDIM**) bằng PyTorch trên cùng một tập dữ liệu ảnh phong cảnh **LHQ (`64×64`)**, và đánh giá có kiểm soát theo khung lý thuyết **Generative Learning Trilemma** *(Chất lượng ảnh – Độ đa dạng – Tốc độ sinh)*.
 
@@ -11,7 +11,7 @@ Bài tập lớn môn **Học sâu** (Đề tài 4): Tự cài đặt từ đầ
 ```text
 .
 ├── notebooks/
-│   └── colab_pro_runner.ipynb   # Notebook chạy trọn gói trên Google Colab Pro
+│   └── colab_runner.ipynb       # Notebook chạy trọn gói trên Google Colab
 ├── scripts/
 │   ├── prepare_data.py          # Stream 15k ảnh từ yaboidimsum/LHQ256 -> chia 10k/1k/4k (64x64 PNG)
 │   └── generate_reference.py    # Sinh 4,000 ảnh 64x64 từ pretrained LHQ-256 (Reference Upper-Bound)
