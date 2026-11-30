@@ -124,11 +124,12 @@ def generate_samples_and_benchmark(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train compact DDPM on LHQ 64x64.")
-    parser.add_argument("--data_dir", type=str, default="data/lhq128_15k")
+    parser.add_argument("--data_dir", type=str, default="data/lhq256_15k")
     parser.add_argument("--out_dir", type=str, default="outputs/ddpm")
-    parser.add_argument("--image_size", type=int, default=128, choices=[64, 128])
-    parser.add_argument("--epochs", type=int, default=150)
-    parser.add_argument("--batch_size", type=int, default=64)
+    parser.add_argument("--image_size", type=int, default=256, choices=[64, 128, 256])
+    parser.add_argument("--epochs", type=int, default=120)
+    parser.add_argument("--batch_size", type=int, default=32)
+    parser.add_argument("--grad_accum", type=int, default=2, help="Gradient accumulation steps")
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--base_channels", type=int, default=64)
     parser.add_argument("--timesteps", type=int, default=1000)
@@ -228,20 +229,23 @@ def main() -> None:
         total_loss = 0.0
         n_batches = 0
 
-        for imgs in tqdm(train_loader, desc=f"DDPM Ep {epoch}/{args.epochs}", leave=False):
+        optimizer.zero_grad(set_to_none=True)
+        for step_idx, imgs in enumerate(tqdm(train_loader, desc=f"DDPM Ep {epoch}/{args.epochs}", leave=False)):
             imgs = imgs.to(device, non_blocking=True)
-            optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=use_amp):
-                loss = diffusion.p_losses(imgs)
+                loss = diffusion.p_losses(imgs) / args.grad_accum
 
             scaler.scale(loss).backward()
-            scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(unet.parameters(), 1.0)
-            scaler.step(optimizer)
-            scaler.update()
 
-            ema.update(unet)
-            total_loss += loss.item()
+            if (step_idx + 1) % args.grad_accum == 0 or (step_idx + 1) == len(train_loader):
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(unet.parameters(), 1.0)
+                scaler.step(optimizer)
+                scaler.update()
+                optimizer.zero_grad(set_to_none=True)
+                ema.update(unet)
+
+            total_loss += loss.item() * args.grad_accum
             n_batches += 1
 
         total_train_seconds += time.perf_counter() - t_ep

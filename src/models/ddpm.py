@@ -1,4 +1,4 @@
-"""Compact UNet and Gaussian Diffusion (DDPM + DDIM) supporting 64x64 and 128x128."""
+"""Compact UNet and Gaussian Diffusion (DDPM + DDIM) supporting 64, 128, and 256."""
 
 import math
 from typing import Optional, Tuple
@@ -75,18 +75,18 @@ class SelfAttention2d(nn.Module):
 
 
 class CompactUNet(nn.Module):
-    """Compact UNet (~10-12M params with base_channels=64) supporting 64x64 and 128x128."""
+    """Compact UNet (~10-13M params with base_channels=64) supporting 64, 128, and 256."""
 
     def __init__(
         self,
         in_channels: int = 3,
         out_channels: int = 3,
         base_channels: int = 64,
-        image_size: int = 128,
+        image_size: int = 256,
     ) -> None:
         super().__init__()
-        if image_size not in (64, 128):
-            raise ValueError(f"Unsupported image_size={image_size}. Expected 64 or 128.")
+        if image_size not in (64, 128, 256):
+            raise ValueError(f"Unsupported image_size={image_size}. Expected 64, 128, or 256.")
         self.image_size = image_size
         c = base_channels
         time_dim = c * 4
@@ -98,10 +98,15 @@ class CompactUNet(nn.Module):
             nn.Linear(time_dim, time_dim),
         )
 
-        self.init_conv = nn.Conv2d(in_channels, c, kernel_size=3, padding=1)
+        # Lightweight outer 256x256 stage (c // 2 channels keeps VRAM comfortable on A100/L4)
+        if image_size == 256:
+            self.init_conv = nn.Conv2d(in_channels, c // 2, kernel_size=3, padding=1)
+            self.down_256 = ResBlock(c // 2, c // 2, time_dim)
+            self.pool_256 = nn.Conv2d(c // 2, c, kernel_size=4, stride=2, padding=1)
+        else:
+            self.init_conv = nn.Conv2d(in_channels, c, kernel_size=3, padding=1)
 
-        # Optional 128x128 outer stage (keeps attention strictly at 16x16 & 8x8 for speed)
-        if image_size == 128:
+        if image_size >= 128:
             self.down0_1 = ResBlock(c, c, time_dim)
             self.down0_2 = ResBlock(c, c, time_dim)
             self.pool0 = nn.Conv2d(c, c, kernel_size=4, stride=2, padding=1)
@@ -125,7 +130,7 @@ class CompactUNet(nn.Module):
         self.mid_attn = SelfAttention2d(c * 4, num_heads=4)
         self.mid2 = ResBlock(c * 4, c * 4, time_dim)
 
-        # Upsampling path: 8 -> 16 -> 32 -> 64 (-> 128)
+        # Upsampling path: 8 -> 16 -> 32 -> 64 (-> 128 -> 256)
         self.up3 = nn.Sequential(
             nn.Upsample(scale_factor=2, mode="nearest"),
             nn.Conv2d(c * 4, c * 4, kernel_size=3, padding=1),
@@ -148,7 +153,7 @@ class CompactUNet(nn.Module):
         self.up1_1 = ResBlock(c * 2, c, time_dim)
         self.up1_2 = ResBlock(c, c, time_dim)
 
-        if image_size == 128:
+        if image_size >= 128:
             self.up0 = nn.Sequential(
                 nn.Upsample(scale_factor=2, mode="nearest"),
                 nn.Conv2d(c, c, kernel_size=3, padding=1),
@@ -156,14 +161,27 @@ class CompactUNet(nn.Module):
             self.up0_1 = ResBlock(c * 2, c, time_dim)
             self.up0_2 = ResBlock(c, c, time_dim)
 
-        self.out_norm = nn.GroupNorm(8, c)
-        self.out_conv = nn.Conv2d(c, out_channels, kernel_size=3, padding=1)
+        if image_size == 256:
+            self.up_256 = nn.Sequential(
+                nn.Upsample(scale_factor=2, mode="nearest"),
+                nn.Conv2d(c, c // 2, kernel_size=3, padding=1),
+            )
+            self.up_256_1 = ResBlock(c, c // 2, time_dim)
+            self.out_norm = nn.GroupNorm(8, c // 2)
+            self.out_conv = nn.Conv2d(c // 2, out_channels, kernel_size=3, padding=1)
+        else:
+            self.out_norm = nn.GroupNorm(8, c)
+            self.out_conv = nn.Conv2d(c, out_channels, kernel_size=3, padding=1)
 
     def forward(self, x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         t_emb = self.time_mlp(t)
         h = self.init_conv(x)
 
-        if self.image_size == 128:
+        if self.image_size == 256:
+            d_256 = self.down_256(h, t_emb)  # 256x256, c//2
+            h = self.pool_256(d_256)  # 128x128, c
+
+        if self.image_size >= 128:
             d0 = self.down0_2(self.down0_1(h, t_emb), t_emb)  # 128x128, c
             h = self.pool0(d0)  # 64x64, c
 
@@ -182,9 +200,13 @@ class CompactUNet(nn.Module):
         u1 = self.up1(u2)
         u = self.up1_2(self.up1_1(torch.cat([u1, d1], dim=1), t_emb), t_emb)
 
-        if self.image_size == 128:
+        if self.image_size >= 128:
             u0 = self.up0(u)
             u = self.up0_2(self.up0_1(torch.cat([u0, d0], dim=1), t_emb), t_emb)
+
+        if self.image_size == 256:
+            u_256 = self.up_256(u)
+            u = self.up_256_1(torch.cat([u_256, d_256], dim=1), t_emb)
 
         return self.out_conv(F.silu(self.out_norm(u)))
 

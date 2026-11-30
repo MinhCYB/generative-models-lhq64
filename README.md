@@ -1,8 +1,8 @@
-# Đề tài 4: So sánh Mô hình Sinh Ảnh — VAE, DCGAN và DDPM trên LHQ (128×128)
+# Đề tài 4: So sánh Mô hình Sinh Ảnh — VAE, DCGAN và DDPM trên LHQ (256×256)
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MinhCYB/generative-models-lhq64/blob/main/notebooks/colab_runner.ipynb)
 
-Bài tập lớn môn **Học sâu** (Đề tài 4): Tự cài đặt từ đầu 3 họ mô hình sinh ảnh (**Conv-VAE**, **DCGAN**, **DDPM/DDIM**) bằng PyTorch trên cùng một tập dữ liệu ảnh phong cảnh **LHQ (`128×128`, hỗ trợ cả `64×64`)**, và đánh giá có kiểm soát theo khung lý thuyết **Generative Learning Trilemma** *(Chất lượng ảnh – Độ đa dạng – Tốc độ sinh)*.
+Bài tập lớn môn **Học sâu** (Đề tài 4): Tự cài đặt từ đầu 3 họ mô hình sinh ảnh (**Conv-VAE**, **DCGAN**, **DDPM/DDIM**) bằng PyTorch trên cùng một tập dữ liệu ảnh phong cảnh **LHQ (`256×256`, hỗ trợ linh hoạt `64/128/256`)**, và đánh giá có kiểm soát theo khung lý thuyết **Generative Learning Trilemma** *(Chất lượng ảnh – Độ đa dạng – Tốc độ sinh)*.
 
 ---
 

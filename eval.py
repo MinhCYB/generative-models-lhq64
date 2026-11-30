@@ -250,7 +250,7 @@ def main() -> None:
     parser.add_argument("--train_dir", type=str, default="", help="Optional train/ dir for NN check")
     parser.add_argument("--timing_json", type=str, default="", help="Optional sampling_stats.json")
     parser.add_argument("--out_dir", type=str, required=True, help="Output directory for metrics & plots")
-    parser.add_argument("--image_size", type=int, default=128)
+    parser.add_argument("--image_size", type=int, default=256)
     parser.add_argument("--lpips_pairs", type=int, default=1000)
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--skip_real_lpips", action="store_true")
