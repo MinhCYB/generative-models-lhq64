@@ -68,13 +68,16 @@ def generate_samples_and_benchmark(
 
     t0 = time.perf_counter()
     saved = 0
-    first_grid = None
+    grid_chunks = []
+    grid_count = 0
     pbar = tqdm(total=num_gen, desc=f"Sampling ({sampler}-{sample_steps})")
     while saved < num_gen:
         cur_b = min(gen_batch_size, num_gen - saved)
         imgs = _sample_batch(cur_b)
-        if first_grid is None and cur_b >= 64:
-            first_grid = imgs[:64].cpu()
+        if grid_count < 64:
+            need = min(cur_b, 64 - grid_count)
+            grid_chunks.append(imgs[:need].cpu())
+            grid_count += need
         saved = save_individual_pngs(imgs, gen_dir, start_idx=saved)
         pbar.update(cur_b)
     pbar.close()
@@ -83,8 +86,8 @@ def generate_samples_and_benchmark(
         torch.cuda.synchronize()
     gen_seconds = time.perf_counter() - t0
 
-    if first_grid is not None:
-        save_image_grid(first_grid, out_dir / "samples_final_8x8.png", nrow=8)
+    if grid_chunks:
+        save_image_grid(torch.cat(grid_chunks, dim=0), out_dir / "samples_final_8x8.png", nrow=8)
 
     # Deterministic DDIM noise SLERP interpolation (8 pairs x 8 steps)
     z_a = torch.randn(8, 3, image_size, image_size, device=device)
@@ -268,16 +271,22 @@ def main() -> None:
         torch.save(ckpt_payload, ckpt_dir / "latest.pt")
 
         if epoch % 15 == 0 or epoch == args.epochs:
-            with torch.amp.autocast("cuda", enabled=use_amp):
-                samples = diffusion.sample_ddim(
-                    (64, 3, args.image_size, args.image_size),
-                    device,
-                    steps=50,
-                    eta=0.0,
-                    model_override=ema.shadow,
-                    noise=fixed_noise,
-                )
-            save_image_grid(samples, out_dir / "progress" / f"epoch_{epoch:03d}.png", nrow=8)
+            prog_chunks = []
+            for start in range(0, 64, args.gen_batch_size):
+                end = min(start + args.gen_batch_size, 64)
+                with torch.amp.autocast("cuda", enabled=use_amp):
+                    chunk = diffusion.sample_ddim(
+                        (end - start, 3, args.image_size, args.image_size),
+                        device,
+                        steps=50,
+                        eta=0.0,
+                        model_override=ema.shadow,
+                        noise=fixed_noise[start:end],
+                    )
+                prog_chunks.append(chunk.cpu())
+            save_image_grid(
+                torch.cat(prog_chunks, dim=0), out_dir / "progress" / f"epoch_{epoch:03d}.png", nrow=8
+            )
 
     logger.close()
     generate_samples_and_benchmark(
