@@ -293,25 +293,26 @@ class GaussianDiffusion(nn.Module):
         model_override: Optional[nn.Module] = None,
         noise: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        """Full T-step ancestral DDPM reverse process."""
+        """Full T-step ancestral DDPM reverse process (sampling math strictly in float32)."""
         net = model_override if model_override is not None else self.model
-        x = torch.randn(shape, device=device) if noise is None else noise.to(device)
+        x = (torch.randn(shape, device=device) if noise is None else noise.to(device)).float()
         b = shape[0]
 
         for step in reversed(range(self.timesteps)):
             t = torch.full((b,), step, device=device, dtype=torch.long)
-            pred_noise = net(x, t)
+            pred_noise = net(x, t).float()
 
-            beta_t = self._extract(self.betas, t, x.shape)
-            sqrt_om_t = self._extract(self.sqrt_one_minus_alphas_cumprod, t, x.shape)
-            sqrt_recip_alpha_t = self._extract(self.sqrt_recip_alphas, t, x.shape)
+            with torch.amp.autocast("cuda", enabled=False):
+                beta_t = self._extract(self.betas, t, x.shape)
+                sqrt_om_t = self._extract(self.sqrt_one_minus_alphas_cumprod, t, x.shape)
+                sqrt_recip_alpha_t = self._extract(self.sqrt_recip_alphas, t, x.shape)
 
-            model_mean = sqrt_recip_alpha_t * (x - beta_t / sqrt_om_t * pred_noise)
-            if step == 0:
-                x = model_mean
-            else:
-                post_var = self._extract(self.posterior_variance, t, x.shape)
-                x = model_mean + torch.sqrt(post_var) * torch.randn_like(x)
+                model_mean = sqrt_recip_alpha_t * (x - beta_t / sqrt_om_t * pred_noise)
+                if step == 0:
+                    x = model_mean
+                else:
+                    post_var = self._extract(self.posterior_variance, t, x.shape)
+                    x = model_mean + torch.sqrt(post_var) * torch.randn_like(x)
         return x.clamp(-1.0, 1.0)
 
     @torch.no_grad()
@@ -324,9 +325,9 @@ class GaussianDiffusion(nn.Module):
         model_override: Optional[nn.Module] = None,
         noise: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        """Accelerated DDIM sampler (Song et al., 2020) for fast sampling & ablation."""
+        """Accelerated DDIM sampler (Song et al., 2020) with float32 update equations."""
         net = model_override if model_override is not None else self.model
-        x = torch.randn(shape, device=device) if noise is None else noise.to(device)
+        x = (torch.randn(shape, device=device) if noise is None else noise.to(device)).float()
         b = shape[0]
 
         # Spaced timesteps from T-1 down to 0, ending with t_prev = -1 for clean final x0
@@ -336,24 +337,25 @@ class GaussianDiffusion(nn.Module):
 
         for t_cur, t_prev in time_pairs:
             t_tensor = torch.full((b,), t_cur, device=device, dtype=torch.long)
-            pred_noise = net(x, t_tensor)
+            pred_noise = net(x, t_tensor).float()
 
-            alpha_bar_t = self.alphas_cumprod[t_cur]
-            pred_x0 = (x - torch.sqrt(1.0 - alpha_bar_t) * pred_noise) / torch.sqrt(alpha_bar_t)
-            pred_x0 = pred_x0.clamp(-1.0, 1.0)
+            with torch.amp.autocast("cuda", enabled=False):
+                alpha_bar_t = self.alphas_cumprod[t_cur].clamp(min=1e-5)
+                pred_x0 = (x - torch.sqrt(1.0 - alpha_bar_t) * pred_noise) / torch.sqrt(alpha_bar_t)
+                pred_x0 = pred_x0.clamp(-1.0, 1.0)
 
-            if t_prev < 0:
-                x = pred_x0
-                continue
+                if t_prev < 0:
+                    x = pred_x0
+                    continue
 
-            alpha_bar_prev = self.alphas_cumprod[t_prev]
-            sigma = (
-                eta
-                * torch.sqrt((1.0 - alpha_bar_prev) / (1.0 - alpha_bar_t))
-                * torch.sqrt(1.0 - alpha_bar_t / alpha_bar_prev)
-            )
-            dir_xt = torch.sqrt((1.0 - alpha_bar_prev - sigma ** 2).clamp(min=0.0)) * pred_noise
-            z = torch.randn_like(x) if eta > 0.0 else 0.0
-            x = torch.sqrt(alpha_bar_prev) * pred_x0 + dir_xt + sigma * z
+                alpha_bar_prev = self.alphas_cumprod[t_prev].clamp(min=1e-5)
+                sigma = (
+                    eta
+                    * torch.sqrt((1.0 - alpha_bar_prev) / (1.0 - alpha_bar_t))
+                    * torch.sqrt((1.0 - alpha_bar_t / alpha_bar_prev).clamp(min=0.0))
+                )
+                dir_xt = torch.sqrt((1.0 - alpha_bar_prev - sigma ** 2).clamp(min=0.0)) * pred_noise
+                z = torch.randn_like(x) if eta > 0.0 else 0.0
+                x = torch.sqrt(alpha_bar_prev) * pred_x0 + dir_xt + sigma * z
 
         return x.clamp(-1.0, 1.0)
