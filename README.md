@@ -42,12 +42,12 @@ pip install -r requirements.txt
 ## 3. Quy trình thực hiện & Tái tạo kết quả
 
 ### Bước 1: Chuẩn bị tập dữ liệu LHQ `64×64` (15.000 ảnh, ~150 MB)
-Chạy 1 lần trên Kaggle/Colab để stream trực tiếp từ Hugging Face (`yaboidimsum/LHQ256`), không cần tải bản gốc 155 GB:
+Chạy 1 lần trên Kaggle/Colab để stream trực tiếp từ Hugging Face Parquet shards (`larrygzlb1994/lhq_256`), không cần tải bản gốc 155 GB:
 
 ```bash
 python scripts/prepare_data.py \
     --source hf \
-    --hf_dataset yaboidimsum/LHQ256 \
+    --hf_dataset larrygzlb1994/lhq_256 \
     --out_dir data/lhq64_15k \
     --num_train 10000 --num_val 1000 --num_test 4000 \
     --image_size 64 --seed 42

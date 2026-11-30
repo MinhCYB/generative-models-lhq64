@@ -35,7 +35,7 @@ def iter_hf_images(dataset_name: str, total_needed: int, seed: int) -> Iterator[
     from datasets import load_dataset
 
     ds = load_dataset(dataset_name, split="train", streaming=True)
-    ds = ds.shuffle(seed=seed, buffer_size=2000)
+    ds = ds.shuffle(seed=seed, buffer_size=500)
 
     count = 0
     for sample in ds:
@@ -73,7 +73,7 @@ def iter_local_images(local_dir: str, total_needed: int, seed: int) -> Iterator[
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prepare standardized 64x64 LHQ dataset.")
     parser.add_argument("--source", choices=["hf", "local"], default="hf")
-    parser.add_argument("--hf_dataset", type=str, default="yaboidimsum/LHQ256")
+    parser.add_argument("--hf_dataset", type=str, default="larrygzlb1994/lhq_256")
     parser.add_argument("--local_dir", type=str, default="")
     parser.add_argument("--out_dir", type=str, default="data/lhq64_15k")
     parser.add_argument("--num_train", type=int, default=10000)
