@@ -329,28 +329,31 @@ class GaussianDiffusion(nn.Module):
         x = torch.randn(shape, device=device) if noise is None else noise.to(device)
         b = shape[0]
 
-        times = torch.linspace(0, self.timesteps - 1, steps + 1, device=device).long()
-        time_pairs = list(zip(reversed(times[1:].tolist()), reversed(times[:-1].tolist())))
+        # Spaced timesteps from T-1 down to 0, ending with t_prev = -1 for clean final x0
+        times = torch.linspace(0, self.timesteps - 1, steps, device=device).long().tolist()
+        times_desc = list(reversed(times))
+        time_pairs = list(zip(times_desc, times_desc[1:] + [-1]))
 
         for t_cur, t_prev in time_pairs:
             t_tensor = torch.full((b,), t_cur, device=device, dtype=torch.long)
             pred_noise = net(x, t_tensor)
 
             alpha_bar_t = self.alphas_cumprod[t_cur]
-            alpha_bar_prev = (
-                self.alphas_cumprod[t_prev] if t_prev > 0 else torch.tensor(1.0, device=device)
-            )
-
             pred_x0 = (x - torch.sqrt(1.0 - alpha_bar_t) * pred_noise) / torch.sqrt(alpha_bar_t)
             pred_x0 = pred_x0.clamp(-1.0, 1.0)
 
+            if t_prev < 0:
+                x = pred_x0
+                continue
+
+            alpha_bar_prev = self.alphas_cumprod[t_prev]
             sigma = (
                 eta
                 * torch.sqrt((1.0 - alpha_bar_prev) / (1.0 - alpha_bar_t))
                 * torch.sqrt(1.0 - alpha_bar_t / alpha_bar_prev)
             )
             dir_xt = torch.sqrt((1.0 - alpha_bar_prev - sigma ** 2).clamp(min=0.0)) * pred_noise
-            z = torch.randn_like(x) if eta > 0.0 and t_prev > 0 else 0.0
+            z = torch.randn_like(x) if eta > 0.0 else 0.0
             x = torch.sqrt(alpha_bar_prev) * pred_x0 + dir_xt + sigma * z
 
         return x.clamp(-1.0, 1.0)

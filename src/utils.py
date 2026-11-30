@@ -92,26 +92,35 @@ def slerp(v0: torch.Tensor, v1: torch.Tensor, t: float) -> torch.Tensor:
 
 
 class EMA:
-    """Exponential Moving Average of model weights (critical for stable DDPM sampling)."""
+    """Exponential Moving Average with automatic warmup (prevents stale init weights)."""
 
     def __init__(self, model: torch.nn.Module, decay: float = 0.999) -> None:
         self.decay = decay
+        self.num_updates = 0
         self.shadow = copy.deepcopy(model).eval()
         for p in self.shadow.parameters():
             p.requires_grad_(False)
 
     @torch.no_grad()
     def update(self, model: torch.nn.Module) -> None:
+        self.num_updates += 1
+        # Warmup decay from ~0.18 -> self.decay so early steps track the live model
+        cur_decay = min(self.decay, (1.0 + self.num_updates) / (10.0 + self.num_updates))
         for ema_p, model_p in zip(self.shadow.parameters(), model.parameters()):
-            ema_p.data.mul_(self.decay).add_(model_p.data, alpha=1.0 - self.decay)
+            ema_p.data.mul_(cur_decay).add_(model_p.data, alpha=1.0 - cur_decay)
         for ema_b, model_b in zip(self.shadow.buffers(), model.buffers()):
             ema_b.copy_(model_b)
 
     def state_dict(self) -> Dict[str, Any]:
-        return {"decay": self.decay, "shadow": self.shadow.state_dict()}
+        return {
+            "decay": self.decay,
+            "num_updates": self.num_updates,
+            "shadow": self.shadow.state_dict(),
+        }
 
     def load_state_dict(self, state: Dict[str, Any]) -> None:
         self.decay = state["decay"]
+        self.num_updates = state.get("num_updates", 0)
         self.shadow.load_state_dict(state["shadow"])
 
 
