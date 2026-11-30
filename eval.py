@@ -143,6 +143,7 @@ def compute_improved_precision_recall(
 def compute_intra_lpips(
     paths: List[Path],
     device: torch.device,
+    image_size: int = 128,
     num_pairs: int = 1000,
     batch_size: int = 64,
     seed: int = 42,
@@ -157,7 +158,7 @@ def compute_intra_lpips(
 
     tfm = transforms.Compose(
         [
-            transforms.Resize((64, 64), interpolation=transforms.InterpolationMode.BICUBIC),
+            transforms.Resize((image_size, image_size), interpolation=transforms.InterpolationMode.BICUBIC),
             transforms.ToTensor(),
             transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5]),
         ]
@@ -179,13 +180,13 @@ def compute_intra_lpips(
     return float(np.concatenate(scores).mean())
 
 
-def save_uncurated_grid(paths: List[Path], out_path: Path, seed: int = 42) -> None:
+def save_uncurated_grid(paths: List[Path], out_path: Path, image_size: int = 128, seed: int = 42) -> None:
     """Save an uncurated 8x8 grid of randomly selected images."""
     rng = random.Random(seed)
     chosen = rng.sample(paths, min(64, len(paths)))
     tfm = transforms.Compose(
         [
-            transforms.Resize((64, 64)),
+            transforms.Resize((image_size, image_size)),
             transforms.ToTensor(),
             transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5]),
         ]
@@ -203,6 +204,7 @@ def run_nearest_neighbor_check(
     train_dir: str | Path,
     out_path: Path,
     device: torch.device,
+    image_size: int = 128,
     num_queries: int = 8,
     max_train_ref: int = 4000,
     seed: int = 42,
@@ -224,7 +226,7 @@ def run_nearest_neighbor_check(
 
     tfm = transforms.Compose(
         [
-            transforms.Resize((64, 64)),
+            transforms.Resize((image_size, image_size)),
             transforms.ToTensor(),
             transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5]),
         ]
@@ -248,6 +250,7 @@ def main() -> None:
     parser.add_argument("--train_dir", type=str, default="", help="Optional train/ dir for NN check")
     parser.add_argument("--timing_json", type=str, default="", help="Optional sampling_stats.json")
     parser.add_argument("--out_dir", type=str, required=True, help="Output directory for metrics & plots")
+    parser.add_argument("--image_size", type=int, default=128)
     parser.add_argument("--lpips_pairs", type=int, default=1000)
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--skip_real_lpips", action="store_true")
@@ -299,18 +302,28 @@ def main() -> None:
 
     # 3. Intra-set LPIPS diversity
     gen_lpips = compute_intra_lpips(
-        gen_paths, device=device, num_pairs=args.lpips_pairs, batch_size=args.batch_size, seed=args.seed
+        gen_paths,
+        device=device,
+        image_size=args.image_size,
+        num_pairs=args.lpips_pairs,
+        batch_size=args.batch_size,
+        seed=args.seed,
     )
     results["intra_lpips_gen"] = round(gen_lpips, 4)
     if not args.skip_real_lpips:
         real_lpips = compute_intra_lpips(
-            real_paths, device=device, num_pairs=args.lpips_pairs, batch_size=args.batch_size, seed=args.seed
+            real_paths,
+            device=device,
+            image_size=args.image_size,
+            num_pairs=args.lpips_pairs,
+            batch_size=args.batch_size,
+            seed=args.seed,
         )
         results["intra_lpips_real"] = round(real_lpips, 4)
     print(f"[Eval] Intra-LPIPS (Gen): {gen_lpips:.4f}")
 
     # 4. Uncurated 8x8 grid
-    save_uncurated_grid(gen_paths, out_dir / "uncurated_8x8.png", seed=args.seed)
+    save_uncurated_grid(gen_paths, out_dir / "uncurated_8x8.png", image_size=args.image_size, seed=args.seed)
 
     # 5. Nearest-Neighbor Memorization Check
     if args.train_dir:
@@ -320,6 +333,7 @@ def main() -> None:
             train_dir=args.train_dir,
             out_path=out_dir / "nearest_neighbors_8x2.png",
             device=device,
+            image_size=args.image_size,
             seed=args.seed,
         )
         results["mean_nn_cosine_sim"] = round(mean_nn_sim, 4)

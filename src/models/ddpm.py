@@ -1,4 +1,4 @@
-"""Compact UNet and Gaussian Diffusion (DDPM + DDIM) for 64x64 RGB images (from scratch)."""
+"""Compact UNet and Gaussian Diffusion (DDPM + DDIM) supporting 64x64 and 128x128."""
 
 import math
 from typing import Optional, Tuple
@@ -18,7 +18,9 @@ class SinusoidalTimeEmbedding(nn.Module):
     def forward(self, t: torch.Tensor) -> torch.Tensor:
         half = self.dim // 2
         freqs = torch.exp(
-            -math.log(10000.0) * torch.arange(half, device=t.device, dtype=torch.float32) / max(half - 1, 1)
+            -math.log(10000.0)
+            * torch.arange(half, device=t.device, dtype=torch.float32)
+            / max(half - 1, 1)
         )
         args = t.float().unsqueeze(1) * freqs.unsqueeze(0)
         emb = torch.cat([torch.sin(args), torch.cos(args)], dim=-1)
@@ -48,7 +50,7 @@ class ResBlock(nn.Module):
 
 
 class SelfAttention2d(nn.Module):
-    """Multi-head spatial self-attention for global layout coherence at 16x16 and 8x8."""
+    """Multi-head spatial self-attention at 16x16 and 8x8 for global layout coherence."""
 
     def __init__(self, channels: int, num_heads: int = 4) -> None:
         super().__init__()
@@ -73,15 +75,19 @@ class SelfAttention2d(nn.Module):
 
 
 class CompactUNet(nn.Module):
-    """Compact 64x64 UNet (~10M params with base_channels=64) for DDPM/DDIM."""
+    """Compact UNet (~10-12M params with base_channels=64) supporting 64x64 and 128x128."""
 
     def __init__(
         self,
         in_channels: int = 3,
         out_channels: int = 3,
         base_channels: int = 64,
+        image_size: int = 128,
     ) -> None:
         super().__init__()
+        if image_size not in (64, 128):
+            raise ValueError(f"Unsupported image_size={image_size}. Expected 64 or 128.")
+        self.image_size = image_size
         c = base_channels
         time_dim = c * 4
 
@@ -94,7 +100,13 @@ class CompactUNet(nn.Module):
 
         self.init_conv = nn.Conv2d(in_channels, c, kernel_size=3, padding=1)
 
-        # Downsampling path: 64 -> 32 -> 16 -> 8
+        # Optional 128x128 outer stage (keeps attention strictly at 16x16 & 8x8 for speed)
+        if image_size == 128:
+            self.down0_1 = ResBlock(c, c, time_dim)
+            self.down0_2 = ResBlock(c, c, time_dim)
+            self.pool0 = nn.Conv2d(c, c, kernel_size=4, stride=2, padding=1)
+
+        # Core stages: 64 -> 32 -> 16 -> 8
         self.down1_1 = ResBlock(c, c, time_dim)
         self.down1_2 = ResBlock(c, c, time_dim)
         self.pool1 = nn.Conv2d(c, c, kernel_size=4, stride=2, padding=1)
@@ -113,7 +125,7 @@ class CompactUNet(nn.Module):
         self.mid_attn = SelfAttention2d(c * 4, num_heads=4)
         self.mid2 = ResBlock(c * 4, c * 4, time_dim)
 
-        # Upsampling path: 8 -> 16 -> 32 -> 64
+        # Upsampling path: 8 -> 16 -> 32 -> 64 (-> 128)
         self.up3 = nn.Sequential(
             nn.Upsample(scale_factor=2, mode="nearest"),
             nn.Conv2d(c * 4, c * 4, kernel_size=3, padding=1),
@@ -136,15 +148,26 @@ class CompactUNet(nn.Module):
         self.up1_1 = ResBlock(c * 2, c, time_dim)
         self.up1_2 = ResBlock(c, c, time_dim)
 
+        if image_size == 128:
+            self.up0 = nn.Sequential(
+                nn.Upsample(scale_factor=2, mode="nearest"),
+                nn.Conv2d(c, c, kernel_size=3, padding=1),
+            )
+            self.up0_1 = ResBlock(c * 2, c, time_dim)
+            self.up0_2 = ResBlock(c, c, time_dim)
+
         self.out_norm = nn.GroupNorm(8, c)
         self.out_conv = nn.Conv2d(c, out_channels, kernel_size=3, padding=1)
 
     def forward(self, x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         t_emb = self.time_mlp(t)
+        h = self.init_conv(x)
 
-        x0 = self.init_conv(x)
+        if self.image_size == 128:
+            d0 = self.down0_2(self.down0_1(h, t_emb), t_emb)  # 128x128, c
+            h = self.pool0(d0)  # 64x64, c
 
-        d1 = self.down1_2(self.down1_1(x0, t_emb), t_emb)  # 64x64, c
+        d1 = self.down1_2(self.down1_1(h, t_emb), t_emb)  # 64x64, c
         d2 = self.down2_2(self.down2_1(self.pool1(d1), t_emb), t_emb)  # 32x32, 2c
         d3 = self.down3_2(self.down3_attn(self.down3_1(self.pool2(d2), t_emb)), t_emb)  # 16x16, 4c
 
@@ -157,9 +180,13 @@ class CompactUNet(nn.Module):
         u2 = self.up2_2(self.up2_1(torch.cat([u2, d2], dim=1), t_emb), t_emb)
 
         u1 = self.up1(u2)
-        u1 = self.up1_2(self.up1_1(torch.cat([u1, d1], dim=1), t_emb), t_emb)
+        u = self.up1_2(self.up1_1(torch.cat([u1, d1], dim=1), t_emb), t_emb)
 
-        return self.out_conv(F.silu(self.out_norm(u1)))
+        if self.image_size == 128:
+            u0 = self.up0(u)
+            u = self.up0_2(self.up0_1(torch.cat([u0, d0], dim=1), t_emb), t_emb)
+
+        return self.out_conv(F.silu(self.out_norm(u)))
 
 
 def make_beta_schedule(
@@ -280,7 +307,6 @@ class GaussianDiffusion(nn.Module):
         x = torch.randn(shape, device=device) if noise is None else noise.to(device)
         b = shape[0]
 
-        # Uniformly spaced subsequence of timesteps
         times = torch.linspace(0, self.timesteps - 1, steps + 1, device=device).long()
         time_pairs = list(zip(reversed(times[1:].tolist()), reversed(times[:-1].tolist())))
 
@@ -289,7 +315,9 @@ class GaussianDiffusion(nn.Module):
             pred_noise = net(x, t_tensor)
 
             alpha_bar_t = self.alphas_cumprod[t_cur]
-            alpha_bar_prev = self.alphas_cumprod[t_prev] if t_prev > 0 else torch.tensor(1.0, device=device)
+            alpha_bar_prev = (
+                self.alphas_cumprod[t_prev] if t_prev > 0 else torch.tensor(1.0, device=device)
+            )
 
             pred_x0 = (x - torch.sqrt(1.0 - alpha_bar_t) * pred_noise) / torch.sqrt(alpha_bar_t)
             pred_x0 = pred_x0.clamp(-1.0, 1.0)

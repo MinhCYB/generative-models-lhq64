@@ -75,11 +75,11 @@ def main() -> None:
     parser.add_argument("--source", choices=["hf", "local"], default="hf")
     parser.add_argument("--hf_dataset", type=str, default="larrygzlb1994/lhq_256")
     parser.add_argument("--local_dir", type=str, default="")
-    parser.add_argument("--out_dir", type=str, default="data/lhq64_15k")
+    parser.add_argument("--out_dir", type=str, default="data/lhq128_15k")
     parser.add_argument("--num_train", type=int, default=10000)
     parser.add_argument("--num_val", type=int, default=1000)
     parser.add_argument("--num_test", type=int, default=4000)
-    parser.add_argument("--image_size", type=int, default=64)
+    parser.add_argument("--image_size", type=int, default=128)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
