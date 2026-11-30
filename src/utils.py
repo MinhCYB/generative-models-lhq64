@@ -26,9 +26,11 @@ def get_device() -> torch.device:
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def count_parameters(model: torch.nn.Module) -> int:
-    """Return total number of trainable parameters."""
-    return sum(p.numel() for p in model.parameters() if p.requires_grad)
+def count_parameters(model: torch.nn.Module, trainable_only: bool = True) -> int:
+    """Return total number of parameters (trainable only by default)."""
+    if trainable_only:
+        return sum(p.numel() for p in model.parameters() if p.requires_grad)
+    return sum(p.numel() for p in model.parameters())
 
 
 def save_json(data: Dict[str, Any], path: str | Path) -> None:

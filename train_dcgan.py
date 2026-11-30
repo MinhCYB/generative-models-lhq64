@@ -71,7 +71,7 @@ def generate_samples_and_benchmark(
         interp_rows.append(gen(zs).cpu())
     save_image_grid(torch.cat(interp_rows, dim=0), out_dir / "interpolation_8x8.png", nrow=8)
 
-    gen_params = count_parameters(gen)
+    gen_params = count_parameters(gen, trainable_only=False)
     stats = {
         "model": "DCGAN",
         "params": gen_params + disc_params,
