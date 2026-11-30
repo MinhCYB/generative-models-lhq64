@@ -87,12 +87,13 @@ def generate_samples_and_benchmark(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Conv-VAE on LHQ 64x64.")
-    parser.add_argument("--data_dir", type=str, default="data/lhq64_15k")
+    parser.add_argument("--data_dir", type=str, default="data/lhq128_15k")
     parser.add_argument("--out_dir", type=str, default="outputs/vae")
+    parser.add_argument("--image_size", type=int, default=128, choices=[64, 128])
     parser.add_argument("--epochs", type=int, default=80)
     parser.add_argument("--batch_size", type=int, default=128)
     parser.add_argument("--lr", type=float, default=3e-4)
-    parser.add_argument("--latent_dim", type=int, default=128)
+    parser.add_argument("--latent_dim", type=int, default=256)
     parser.add_argument("--base_channels", type=int, default=64)
     parser.add_argument("--beta", type=float, default=1.0, help="KL weight for Beta-VAE ablation")
     parser.add_argument("--kl_warmup_epochs", type=int, default=10)
@@ -117,6 +118,7 @@ def main() -> None:
         in_channels=3,
         latent_dim=args.latent_dim,
         base_channels=args.base_channels,
+        image_size=args.image_size,
     ).to(device)
     print(f"[VAE] Trainable params: {count_parameters(model):,} | Device: {device}")
 
@@ -138,7 +140,7 @@ def main() -> None:
 
     train_loader = create_dataloader(
         str(Path(args.data_dir) / "train"),
-        image_size=64,
+        image_size=args.image_size,
         batch_size=args.batch_size,
         shuffle=True,
         horizontal_flip=True,
@@ -146,7 +148,7 @@ def main() -> None:
     )
     val_loader = create_dataloader(
         str(Path(args.data_dir) / "val"),
-        image_size=64,
+        image_size=args.image_size,
         batch_size=args.batch_size,
         shuffle=False,
         horizontal_flip=False,

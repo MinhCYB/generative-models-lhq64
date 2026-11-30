@@ -27,6 +27,7 @@ def generate_samples_and_benchmark(
     diffusion: GaussianDiffusion,
     ema_unet: torch.nn.Module,
     out_dir: Path,
+    image_size: int,
     num_gen: int,
     gen_batch_size: int,
     sampler: str,
@@ -49,10 +50,10 @@ def generate_samples_and_benchmark(
         with torch.amp.autocast("cuda", enabled=use_amp):
             if sampler == "ddpm":
                 return diffusion.sample_ddpm(
-                    (b_size, 3, 64, 64), device, model_override=ema_unet, noise=noise
+                    (b_size, 3, image_size, image_size), device, model_override=ema_unet, noise=noise
                 )
             return diffusion.sample_ddim(
-                (b_size, 3, 64, 64),
+                (b_size, 3, image_size, image_size),
                 device,
                 steps=sample_steps,
                 eta=ddim_eta,
@@ -86,14 +87,14 @@ def generate_samples_and_benchmark(
         save_image_grid(first_grid, out_dir / "samples_final_8x8.png", nrow=8)
 
     # Deterministic DDIM noise SLERP interpolation (8 pairs x 8 steps)
-    z_a = torch.randn(8, 3, 64, 64, device=device)
-    z_b = torch.randn(8, 3, 64, 64, device=device)
+    z_a = torch.randn(8, 3, image_size, image_size, device=device)
+    z_b = torch.randn(8, 3, image_size, image_size, device=device)
     interp_rows = []
     for i in range(8):
         noises = torch.stack([slerp(z_a[i], z_b[i], t / 7.0) for t in range(8)], dim=0)
         with torch.amp.autocast("cuda", enabled=use_amp):
             imgs = diffusion.sample_ddim(
-                (8, 3, 64, 64),
+                (8, 3, image_size, image_size),
                 device,
                 steps=min(sample_steps, 50),
                 eta=0.0,
@@ -123,8 +124,9 @@ def generate_samples_and_benchmark(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train compact DDPM on LHQ 64x64.")
-    parser.add_argument("--data_dir", type=str, default="data/lhq64_15k")
+    parser.add_argument("--data_dir", type=str, default="data/lhq128_15k")
     parser.add_argument("--out_dir", type=str, default="outputs/ddpm")
+    parser.add_argument("--image_size", type=int, default=128, choices=[64, 128])
     parser.add_argument("--epochs", type=int, default=150)
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=2e-4)
@@ -153,11 +155,16 @@ def main() -> None:
     ckpt_dir = out_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
-    unet = CompactUNet(in_channels=3, out_channels=3, base_channels=args.base_channels).to(device)
+    unet = CompactUNet(
+        in_channels=3,
+        out_channels=3,
+        base_channels=args.base_channels,
+        image_size=args.image_size,
+    ).to(device)
     diffusion = GaussianDiffusion(unet, timesteps=args.timesteps, schedule=args.schedule).to(device)
     ema = EMA(unet, decay=args.ema_decay)
 
-    print(f"[DDPM] UNet trainable params: {count_parameters(unet):,} | Device: {device}")
+    print(f"[DDPM] UNet trainable params: {count_parameters(unet):,} | Image: {args.image_size}x{args.image_size} | Device: {device}")
 
     if args.eval_only:
         ckpt_path = args.checkpoint or str(ckpt_dir / "latest.pt")
@@ -171,6 +178,7 @@ def main() -> None:
             diffusion,
             ema.shadow,
             out_dir,
+            args.image_size,
             args.num_gen,
             args.gen_batch_size,
             args.sampler,
@@ -186,7 +194,7 @@ def main() -> None:
 
     train_loader = create_dataloader(
         str(Path(args.data_dir) / "train"),
-        image_size=64,
+        image_size=args.image_size,
         batch_size=args.batch_size,
         shuffle=True,
         horizontal_flip=True,
@@ -199,7 +207,7 @@ def main() -> None:
 
     start_epoch = 1
     total_train_seconds = 0.0
-    fixed_noise = torch.randn(64, 3, 64, 64, device=device)
+    fixed_noise = torch.randn(64, 3, args.image_size, args.image_size, device=device)
 
     if args.resume:
         ckpt = torch.load(args.resume, map_location=device)
@@ -258,7 +266,7 @@ def main() -> None:
         if epoch % 15 == 0 or epoch == args.epochs:
             with torch.amp.autocast("cuda", enabled=use_amp):
                 samples = diffusion.sample_ddim(
-                    (64, 3, 64, 64),
+                    (64, 3, args.image_size, args.image_size),
                     device,
                     steps=50,
                     eta=0.0,
@@ -272,6 +280,7 @@ def main() -> None:
         diffusion,
         ema.shadow,
         out_dir,
+        args.image_size,
         args.num_gen,
         args.gen_batch_size,
         args.sampler,

@@ -1,4 +1,4 @@
-"""Convolutional Beta-VAE for 64x64 RGB image generation (from scratch)."""
+"""Convolutional Beta-VAE supporting 64x64 and 128x128 RGB images (from scratch)."""
 
 from typing import Tuple
 
@@ -8,41 +8,62 @@ import torch.nn.functional as F
 
 
 class ConvVAE(nn.Module):
-    """Convolutional Variational Autoencoder for 64x64x3 images in [-1, 1]."""
+    """Convolutional Variational Autoencoder for 64x64 or 128x128 RGB images in [-1, 1]."""
 
     def __init__(
         self,
         in_channels: int = 3,
-        latent_dim: int = 128,
+        latent_dim: int = 256,
         base_channels: int = 64,
+        image_size: int = 128,
     ) -> None:
         super().__init__()
+        if image_size not in (64, 128):
+            raise ValueError(f"Unsupported image_size={image_size}. Expected 64 or 128.")
         self.latent_dim = latent_dim
+        self.image_size = image_size
         c = base_channels
 
-        # Encoder: 64 -> 32 -> 16 -> 8 -> 4
-        self.encoder = nn.Sequential(
-            nn.Conv2d(in_channels, c, kernel_size=4, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(c),
-            nn.LeakyReLU(0.2, inplace=True),
-            nn.Conv2d(c, c * 2, kernel_size=4, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(c * 2),
-            nn.LeakyReLU(0.2, inplace=True),
-            nn.Conv2d(c * 2, c * 4, kernel_size=4, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(c * 4),
-            nn.LeakyReLU(0.2, inplace=True),
-            nn.Conv2d(c * 4, c * 8, kernel_size=4, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(c * 8),
-            nn.LeakyReLU(0.2, inplace=True),
+        enc_layers = []
+        if image_size == 128:
+            # 128 -> 64
+            enc_layers.extend(
+                [
+                    nn.Conv2d(in_channels, c // 2, kernel_size=4, stride=2, padding=1, bias=False),
+                    nn.BatchNorm2d(c // 2),
+                    nn.LeakyReLU(0.2, inplace=True),
+                ]
+            )
+            first_c = c // 2
+        else:
+            first_c = in_channels
+
+        # 64 -> 32 -> 16 -> 8 -> 4
+        enc_layers.extend(
+            [
+                nn.Conv2d(first_c, c, kernel_size=4, stride=2, padding=1, bias=False),
+                nn.BatchNorm2d(c),
+                nn.LeakyReLU(0.2, inplace=True),
+                nn.Conv2d(c, c * 2, kernel_size=4, stride=2, padding=1, bias=False),
+                nn.BatchNorm2d(c * 2),
+                nn.LeakyReLU(0.2, inplace=True),
+                nn.Conv2d(c * 2, c * 4, kernel_size=4, stride=2, padding=1, bias=False),
+                nn.BatchNorm2d(c * 4),
+                nn.LeakyReLU(0.2, inplace=True),
+                nn.Conv2d(c * 4, c * 8, kernel_size=4, stride=2, padding=1, bias=False),
+                nn.BatchNorm2d(c * 8),
+                nn.LeakyReLU(0.2, inplace=True),
+            ]
         )
+        self.encoder = nn.Sequential(*enc_layers)
 
         self.flat_dim = c * 8 * 4 * 4
         self.fc_mu = nn.Linear(self.flat_dim, latent_dim)
         self.fc_logvar = nn.Linear(self.flat_dim, latent_dim)
 
-        # Decoder: 4 -> 8 -> 16 -> 32 -> 64 (Upsample + Conv avoids checkerboard artifacts)
+        # Decoder: 4 -> 8 -> 16 -> 32 -> 64 (-> 128) using Upsample + Conv
         self.fc_decode = nn.Linear(latent_dim, self.flat_dim)
-        self.decoder = nn.Sequential(
+        dec_layers = [
             nn.Upsample(scale_factor=2, mode="nearest"),
             nn.Conv2d(c * 8, c * 4, kernel_size=3, stride=1, padding=1, bias=False),
             nn.BatchNorm2d(c * 4),
@@ -55,10 +76,28 @@ class ConvVAE(nn.Module):
             nn.Conv2d(c * 2, c, kernel_size=3, stride=1, padding=1, bias=False),
             nn.BatchNorm2d(c),
             nn.LeakyReLU(0.2, inplace=True),
-            nn.Upsample(scale_factor=2, mode="nearest"),
-            nn.Conv2d(c, in_channels, kernel_size=3, stride=1, padding=1),
-            nn.Tanh(),
-        )
+        ]
+        if image_size == 128:
+            dec_layers.extend(
+                [
+                    nn.Upsample(scale_factor=2, mode="nearest"),
+                    nn.Conv2d(c, c // 2, kernel_size=3, stride=1, padding=1, bias=False),
+                    nn.BatchNorm2d(c // 2),
+                    nn.LeakyReLU(0.2, inplace=True),
+                    nn.Upsample(scale_factor=2, mode="nearest"),
+                    nn.Conv2d(c // 2, in_channels, kernel_size=3, stride=1, padding=1),
+                    nn.Tanh(),
+                ]
+            )
+        else:
+            dec_layers.extend(
+                [
+                    nn.Upsample(scale_factor=2, mode="nearest"),
+                    nn.Conv2d(c, in_channels, kernel_size=3, stride=1, padding=1),
+                    nn.Tanh(),
+                ]
+            )
+        self.decoder = nn.Sequential(*dec_layers)
 
     def encode(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         h = self.encoder(x).flatten(start_dim=1)
