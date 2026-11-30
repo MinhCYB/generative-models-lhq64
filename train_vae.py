@@ -87,9 +87,9 @@ def generate_samples_and_benchmark(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Conv-VAE on LHQ 64x64.")
-    parser.add_argument("--data_dir", type=str, default="data/lhq128_15k")
+    parser.add_argument("--data_dir", type=str, default="data/lhq256_15k")
     parser.add_argument("--out_dir", type=str, default="outputs/vae")
-    parser.add_argument("--image_size", type=int, default=128, choices=[64, 128])
+    parser.add_argument("--image_size", type=int, default=256, choices=[64, 128, 256])
     parser.add_argument("--epochs", type=int, default=80)
     parser.add_argument("--batch_size", type=int, default=128)
     parser.add_argument("--lr", type=float, default=3e-4)

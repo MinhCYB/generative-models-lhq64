@@ -1,4 +1,4 @@
-"""Convolutional Beta-VAE supporting 64x64 and 128x128 RGB images (from scratch)."""
+"""Convolutional Beta-VAE supporting 64x64, 128x128, and 256x256 RGB images (from scratch)."""
 
 from typing import Tuple
 
@@ -8,24 +8,37 @@ import torch.nn.functional as F
 
 
 class ConvVAE(nn.Module):
-    """Convolutional Variational Autoencoder for 64x64 or 128x128 RGB images in [-1, 1]."""
+    """Convolutional Variational Autoencoder for 64/128/256 RGB images in [-1, 1]."""
 
     def __init__(
         self,
         in_channels: int = 3,
         latent_dim: int = 256,
         base_channels: int = 64,
-        image_size: int = 128,
+        image_size: int = 256,
     ) -> None:
         super().__init__()
-        if image_size not in (64, 128):
-            raise ValueError(f"Unsupported image_size={image_size}. Expected 64 or 128.")
+        if image_size not in (64, 128, 256):
+            raise ValueError(f"Unsupported image_size={image_size}. Expected 64, 128, or 256.")
         self.latent_dim = latent_dim
         self.image_size = image_size
         c = base_channels
 
         enc_layers = []
-        if image_size == 128:
+        if image_size == 256:
+            # 256 -> 128 -> 64
+            enc_layers.extend(
+                [
+                    nn.Conv2d(in_channels, c // 4, kernel_size=4, stride=2, padding=1, bias=False),
+                    nn.BatchNorm2d(c // 4),
+                    nn.LeakyReLU(0.2, inplace=True),
+                    nn.Conv2d(c // 4, c // 2, kernel_size=4, stride=2, padding=1, bias=False),
+                    nn.BatchNorm2d(c // 2),
+                    nn.LeakyReLU(0.2, inplace=True),
+                ]
+            )
+            first_c = c // 2
+        elif image_size == 128:
             # 128 -> 64
             enc_layers.extend(
                 [
@@ -61,7 +74,7 @@ class ConvVAE(nn.Module):
         self.fc_mu = nn.Linear(self.flat_dim, latent_dim)
         self.fc_logvar = nn.Linear(self.flat_dim, latent_dim)
 
-        # Decoder: 4 -> 8 -> 16 -> 32 -> 64 (-> 128) using Upsample + Conv
+        # Decoder: 4 -> 8 -> 16 -> 32 (-> 64 -> 128 -> 256)
         self.fc_decode = nn.Linear(latent_dim, self.flat_dim)
         dec_layers = [
             nn.Upsample(scale_factor=2, mode="nearest"),
@@ -77,7 +90,23 @@ class ConvVAE(nn.Module):
             nn.BatchNorm2d(c),
             nn.LeakyReLU(0.2, inplace=True),
         ]
-        if image_size == 128:
+        if image_size == 256:
+            dec_layers.extend(
+                [
+                    nn.Upsample(scale_factor=2, mode="nearest"),
+                    nn.Conv2d(c, c // 2, kernel_size=3, stride=1, padding=1, bias=False),
+                    nn.BatchNorm2d(c // 2),
+                    nn.LeakyReLU(0.2, inplace=True),
+                    nn.Upsample(scale_factor=2, mode="nearest"),
+                    nn.Conv2d(c // 2, c // 4, kernel_size=3, stride=1, padding=1, bias=False),
+                    nn.BatchNorm2d(c // 4),
+                    nn.LeakyReLU(0.2, inplace=True),
+                    nn.Upsample(scale_factor=2, mode="nearest"),
+                    nn.Conv2d(c // 4, in_channels, kernel_size=3, stride=1, padding=1),
+                    nn.Tanh(),
+                ]
+            )
+        elif image_size == 128:
             dec_layers.extend(
                 [
                     nn.Upsample(scale_factor=2, mode="nearest"),

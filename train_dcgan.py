@@ -1,4 +1,8 @@
-"""Training, sampling, and latent interpolation script for DCGAN on LHQ 64x64."""
+"""Training, sampling, and latent interpolation script for DCGAN (64/128/256).
+
+Uses Hinge Loss + TTUR (lr_d > lr_g) with Spectral Normalization for sharp,
+stable landscape generation without BatchNorm/EMA fogging.
+"""
 
 import argparse
 import time
@@ -6,12 +10,12 @@ from pathlib import Path
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from tqdm import tqdm
 
 from src.data import create_dataloader
 from src.models import DCGANDiscriminator, DCGANGenerator
 from src.utils import (
-    EMA,
     ExperimentLogger,
     count_parameters,
     get_device,
@@ -74,6 +78,7 @@ def generate_samples_and_benchmark(
     gen_params = count_parameters(gen, trainable_only=False)
     stats = {
         "model": "DCGAN",
+        "image_size": gen.image_size,
         "params": gen_params + disc_params,
         "generator_params": gen_params,
         "discriminator_params": disc_params,
@@ -91,19 +96,21 @@ def generate_samples_and_benchmark(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train DCGAN on LHQ 64x64.")
-    parser.add_argument("--data_dir", type=str, default="data/lhq128_15k")
+    parser = argparse.ArgumentParser(description="Train DCGAN on LHQ (64/128/256).")
+    parser.add_argument("--data_dir", type=str, default="data/lhq256_15k")
     parser.add_argument("--out_dir", type=str, default="outputs/dcgan")
-    parser.add_argument("--image_size", type=int, default=128, choices=[64, 128])
+    parser.add_argument("--image_size", type=int, default=256, choices=[64, 128, 256])
     parser.add_argument("--epochs", type=int, default=100)
-    parser.add_argument("--batch_size", type=int, default=128)
-    parser.add_argument("--lr", type=float, default=2e-4)
-    parser.add_argument("--beta1", type=float, default=0.5)
+    parser.add_argument("--batch_size", type=int, default=64)
+    parser.add_argument("--lr_g", type=float, default=1e-4, help="Generator LR (TTUR)")
+    parser.add_argument("--lr_d", type=float, default=4e-4, help="Discriminator LR (TTUR)")
+    parser.add_argument("--beta1", type=float, default=0.0)
+    parser.add_argument("--beta2", type=float, default=0.9)
+    parser.add_argument("--loss_type", choices=["hinge", "bce"], default="hinge")
     parser.add_argument("--latent_dim", type=int, default=128)
     parser.add_argument("--base_channels", type=int, default=64)
     parser.add_argument("--spectral_norm", action="store_true")
     parser.add_argument("--real_label_smooth", type=float, default=0.9)
-    parser.add_argument("--ema_decay", type=float, default=0.999)
     parser.add_argument("--num_workers", type=int, default=2)
     parser.add_argument("--num_gen", type=int, default=4000)
     parser.add_argument("--gen_batch_size", type=int, default=64)
@@ -133,24 +140,19 @@ def main() -> None:
         use_spectral_norm=args.spectral_norm,
         image_size=args.image_size,
     ).to(device)
-    ema_gen = EMA(gen, decay=args.ema_decay)
 
     disc_params = count_parameters(disc)
     print(
-        f"[DCGAN] G params: {count_parameters(gen):,} | D params: {disc_params:,} | Device: {device}"
+        f"[DCGAN] G params: {count_parameters(gen):,} | D params: {disc_params:,} "
+        f"| Image: {args.image_size}x{args.image_size} | Loss: {args.loss_type} | Device: {device}"
     )
 
     if args.eval_only:
         ckpt_path = args.checkpoint or str(ckpt_dir / "latest.pt")
         state = torch.load(ckpt_path, map_location=device)
-        if "ema_gen" in state:
-            ema_gen.load_state_dict(state["ema_gen"])
-            eval_net = ema_gen.shadow
-        else:
-            gen.load_state_dict(state["gen"])
-            eval_net = gen
+        gen.load_state_dict(state["gen"])
         generate_samples_and_benchmark(
-            eval_net,
+            gen,
             disc_params,
             out_dir,
             args.num_gen,
@@ -171,14 +173,14 @@ def main() -> None:
         num_workers=args.num_workers,
     )
 
-    criterion = nn.BCEWithLogitsLoss()
-    opt_g = torch.optim.Adam(gen.parameters(), lr=args.lr, betas=(args.beta1, 0.999))
-    opt_d = torch.optim.Adam(disc.parameters(), lr=args.lr, betas=(args.beta1, 0.999))
+    bce = nn.BCEWithLogitsLoss()
+    opt_g = torch.optim.Adam(gen.parameters(), lr=args.lr_g, betas=(args.beta1, args.beta2))
+    opt_d = torch.optim.Adam(disc.parameters(), lr=args.lr_d, betas=(args.beta1, args.beta2))
     use_amp = args.amp and device.type == "cuda"
     scaler_g = torch.amp.GradScaler("cuda", enabled=use_amp)
     scaler_d = torch.amp.GradScaler("cuda", enabled=use_amp)
 
-    logger = ExperimentLogger(out_dir, "dcgan", vars(args), args.wandb_project or None)
+    logger = ExperimentLogger(out_dir, f"dcgan_{args.image_size}", vars(args), args.wandb_project or None)
 
     start_epoch = 1
     total_train_seconds = 0.0
@@ -190,8 +192,6 @@ def main() -> None:
         disc.load_state_dict(ckpt["disc"])
         opt_g.load_state_dict(ckpt["opt_g"])
         opt_d.load_state_dict(ckpt["opt_d"])
-        if "ema_gen" in ckpt:
-            ema_gen.load_state_dict(ckpt["ema_gen"])
         start_epoch = ckpt["epoch"] + 1
         total_train_seconds = ckpt.get("train_seconds", 0.0)
         print(f"[DCGAN] Resumed from {args.resume} at epoch {start_epoch}")
@@ -199,6 +199,7 @@ def main() -> None:
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
 
+    peak_vram_mb = 0.0
     for epoch in range(start_epoch, args.epochs + 1):
         t_ep = time.perf_counter()
         gen.train()
@@ -210,9 +211,6 @@ def main() -> None:
             real_imgs = real_imgs.to(device, non_blocking=True)
             b = real_imgs.size(0)
 
-            real_targets = torch.full((b,), args.real_label_smooth, device=device)
-            fake_targets = torch.zeros(b, device=device)
-
             # 1) Update Discriminator
             opt_d.zero_grad(set_to_none=True)
             z = torch.randn(b, args.latent_dim, device=device)
@@ -220,7 +218,12 @@ def main() -> None:
                 fake_imgs = gen(z)
                 logits_real = disc(real_imgs)
                 logits_fake = disc(fake_imgs.detach())
-                loss_d = criterion(logits_real, real_targets) + criterion(logits_fake, fake_targets)
+                if args.loss_type == "hinge":
+                    loss_d = F.relu(1.0 - logits_real).mean() + F.relu(1.0 + logits_fake).mean()
+                else:
+                    real_targets = torch.full((b,), args.real_label_smooth, device=device)
+                    fake_targets = torch.zeros(b, device=device)
+                    loss_d = bce(logits_real, real_targets) + bce(logits_fake, fake_targets)
 
             scaler_d.scale(loss_d).backward()
             scaler_d.step(opt_d)
@@ -228,35 +231,36 @@ def main() -> None:
 
             # 2) Update Generator
             opt_g.zero_grad(set_to_none=True)
-            gen_targets = torch.ones(b, device=device)
             with torch.amp.autocast("cuda", enabled=use_amp):
                 logits_fake_for_g = disc(fake_imgs)
-                loss_g = criterion(logits_fake_for_g, gen_targets)
+                if args.loss_type == "hinge":
+                    loss_g = -logits_fake_for_g.mean()
+                else:
+                    gen_targets = torch.ones(b, device=device)
+                    loss_g = bce(logits_fake_for_g, gen_targets)
 
             scaler_g.scale(loss_g).backward()
             scaler_g.step(opt_g)
             scaler_g.update()
 
-            ema_gen.update(gen)
-
             sum_loss_d += loss_d.item()
             sum_loss_g += loss_g.item()
-            sum_d_real += torch.sigmoid(logits_real).mean().item()
-            sum_d_fake += torch.sigmoid(logits_fake).mean().item()
+            sum_d_real += logits_real.mean().item()
+            sum_d_fake += logits_fake.mean().item()
             n_batches += 1
 
         total_train_seconds += time.perf_counter() - t_ep
         metrics = {
             "train/loss_d": sum_loss_d / max(n_batches, 1),
             "train/loss_g": sum_loss_g / max(n_batches, 1),
-            "train/D_real": sum_d_real / max(n_batches, 1),
-            "train/D_fake": sum_d_fake / max(n_batches, 1),
+            "train/logit_real": sum_d_real / max(n_batches, 1),
+            "train/logit_fake": sum_d_fake / max(n_batches, 1),
         }
         logger.log_scalars(metrics, step=epoch)
         print(
             f"Epoch {epoch:03d} | loss_D={metrics['train/loss_d']:.3f} "
             f"| loss_G={metrics['train/loss_g']:.3f} "
-            f"| D(x)={metrics['train/D_real']:.2f} D(G(z))={metrics['train/D_fake']:.2f}"
+            f"| real={metrics['train/logit_real']:.2f} fake={metrics['train/logit_fake']:.2f}"
         )
 
         peak_vram_mb = (
@@ -266,7 +270,6 @@ def main() -> None:
             "epoch": epoch,
             "gen": gen.state_dict(),
             "disc": disc.state_dict(),
-            "ema_gen": ema_gen.state_dict(),
             "opt_g": opt_g.state_dict(),
             "opt_d": opt_d.state_dict(),
             "train_seconds": total_train_seconds,
@@ -276,12 +279,13 @@ def main() -> None:
         torch.save(ckpt_payload, ckpt_dir / "latest.pt")
 
         if epoch % 10 == 0 or epoch == args.epochs:
-            samples = ema_gen.shadow.sample(64, device, z=fixed_z)
+            gen.eval()
+            samples = gen.sample(64, device, z=fixed_z)
             save_image_grid(samples, out_dir / "progress" / f"epoch_{epoch:03d}.png", nrow=8)
 
     logger.close()
     generate_samples_and_benchmark(
-        ema_gen.shadow,
+        gen,
         disc_params,
         out_dir,
         args.num_gen,
