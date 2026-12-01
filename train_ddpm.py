@@ -132,11 +132,12 @@ def main() -> None:
     parser.add_argument("--image_size", type=int, default=256, choices=[64, 128, 256])
     parser.add_argument("--epochs", type=int, default=120)
     parser.add_argument("--batch_size", type=int, default=32)
-    parser.add_argument("--grad_accum", type=int, default=2, help="Gradient accumulation steps")
+    parser.add_argument("--grad_accum", type=int, default=1, help="Gradient accumulation steps")
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--base_channels", type=int, default=64)
     parser.add_argument("--timesteps", type=int, default=1000)
     parser.add_argument("--schedule", choices=["cosine", "linear"], default="cosine")
+    parser.add_argument("--min_snr_gamma", type=float, default=5.0, help="Min-SNR-gamma weight (0 disables)")
     parser.add_argument("--ema_decay", type=float, default=0.999)
     parser.add_argument("--sampler", choices=["ddim", "ddpm"], default="ddim")
     parser.add_argument("--sample_steps", type=int, default=50)
@@ -165,7 +166,12 @@ def main() -> None:
         base_channels=args.base_channels,
         image_size=args.image_size,
     ).to(device)
-    diffusion = GaussianDiffusion(unet, timesteps=args.timesteps, schedule=args.schedule).to(device)
+    diffusion = GaussianDiffusion(
+        unet,
+        timesteps=args.timesteps,
+        schedule=args.schedule,
+        min_snr_gamma=args.min_snr_gamma,
+    ).to(device)
     ema = EMA(unet, decay=args.ema_decay)
 
     print(f"[DDPM] UNet trainable params: {count_parameters(unet):,} | Image: {args.image_size}x{args.image_size} | Device: {device}")

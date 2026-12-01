@@ -239,10 +239,12 @@ class GaussianDiffusion(nn.Module):
         model: nn.Module,
         timesteps: int = 1000,
         schedule: str = "cosine",
+        min_snr_gamma: float = 5.0,
     ) -> None:
         super().__init__()
         self.model = model
         self.timesteps = timesteps
+        self.min_snr_gamma = min_snr_gamma
 
         betas = make_beta_schedule(timesteps, schedule=schedule)
         alphas = 1.0 - betas
@@ -262,6 +264,14 @@ class GaussianDiffusion(nn.Module):
         posterior_variance = betas * (1.0 - alphas_cumprod_prev) / (1.0 - alphas_cumprod)
         self.register_buffer("posterior_variance", posterior_variance.clamp(min=1e-20).float())
 
+        # Min-SNR-gamma loss weighting for epsilon-prediction (Hang et al., ICCV 2023)
+        snr = alphas_cumprod / (1.0 - alphas_cumprod).clamp(min=1e-8)
+        if min_snr_gamma > 0.0:
+            loss_weights = torch.clamp(snr, max=min_snr_gamma) / snr.clamp(min=1e-8)
+        else:
+            loss_weights = torch.ones_like(snr)
+        self.register_buffer("loss_weights", loss_weights.float())
+
     @staticmethod
     def _extract(a: torch.Tensor, t: torch.Tensor, x_shape: Tuple[int, ...]) -> torch.Tensor:
         out = a.gather(0, t)
@@ -277,13 +287,15 @@ class GaussianDiffusion(nn.Module):
         return sqrt_ac * x_start + sqrt_om * noise
 
     def p_losses(self, x_start: torch.Tensor) -> torch.Tensor:
-        """Simplified epsilon-prediction MSE objective (Ho et al., 2020)."""
+        """Epsilon-prediction MSE objective with optional Min-SNR-gamma weighting."""
         b = x_start.size(0)
         t = torch.randint(0, self.timesteps, (b,), device=x_start.device, dtype=torch.long)
         noise = torch.randn_like(x_start)
         x_noisy = self.q_sample(x_start, t, noise=noise)
         pred_noise = self.model(x_noisy, t)
-        return F.mse_loss(pred_noise, noise)
+        per_sample_mse = F.mse_loss(pred_noise, noise, reduction="none").mean(dim=(1, 2, 3))
+        weights = self.loss_weights.gather(0, t)
+        return (per_sample_mse * weights).mean()
 
     @torch.no_grad()
     def sample_ddpm(
