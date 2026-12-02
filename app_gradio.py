@@ -8,10 +8,12 @@ Usage (e.g. on Colab):
 """
 
 import argparse
+import base64
+import io
 import random
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import gradio as gr
 import numpy as np
@@ -42,6 +44,40 @@ from src.utils import get_device, seed_everything, slerp, tensor_to_uint8_images
 def _tensor_to_pil(t: torch.Tensor) -> Image.Image:
     arr = tensor_to_uint8_images(t)[0]
     return Image.fromarray(arr)
+
+
+def _pil_to_b64(img: Image.Image) -> str:
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _render_cards_html(items: List[Tuple[str, Optional[Image.Image], str]], cols: int = 2) -> str:
+    """Render output images as inline base64 HTML cards (100% proxy-safe on Google Colab)."""
+    cards = []
+    for title, img, subtitle in items:
+        if img is not None:
+            body = (
+                f'<img src="{_pil_to_b64(img)}" '
+                f'style="width:100%;aspect-ratio:1/1;object-fit:contain;border-radius:8px;display:block;" />'
+            )
+        else:
+            body = (
+                '<div style="width:100%;aspect-ratio:1/1;display:flex;align-items:center;'
+                'justify-content:center;background:#f1f5f9;color:#64748b;border-radius:8px;'
+                'font-size:13px;">Chưa có checkpoint</div>'
+            )
+        sub_html = f'<div style="font-size:12px;color:#475569;margin-top:4px;">{subtitle}</div>' if subtitle else ""
+        cards.append(
+            f'<div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:10px;">'
+            f'<div style="font-weight:700;font-size:13px;color:#0f172a;margin-bottom:6px;">{title}</div>'
+            f"{body}{sub_html}</div>"
+        )
+    return (
+        f'<div style="display:grid;grid-template-columns:repeat({cols},minmax(0,1fr));gap:12px;">'
+        + "".join(cards)
+        + "</div>"
+    )
 
 
 def _load_stage2_models(stage2_dir: Path, image_size: int, device: torch.device) -> Dict[str, Any]:
@@ -172,10 +208,13 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
     @torch.no_grad()
     def run_conditional(
         editor_val: Any, seed: int, ddim_steps: int, cfg_scale: float
-    ) -> Tuple[Optional[Image.Image], Optional[Image.Image], Optional[Image.Image], Optional[Image.Image], str]:
+    ) -> Tuple[str, str]:
         rgb = _extract_canvas_rgb(editor_val, image_size)
         if rgb is None:
-            return None, None, None, None, "Vui lòng vẽ lên bảng hoặc chọn một Preset mẫu trước!"
+            return (
+                '<div style="padding:16px;color:#64748b;">Vui lòng vẽ lên bảng hoặc bấm Nạp Preset trước!</div>',
+                "Chưa có bản vẽ đầu vào.",
+            )
 
         mask_id = rgb_to_mask_id(rgb)
         quant_pil = Image.fromarray(mask_id_to_rgb(mask_id))
@@ -183,6 +222,7 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
 
         timings = []
         out_cvae = out_cgan = out_cddpm = None
+        ms_cvae = ms_cgan = ms_cddpm = "—"
 
         if "cvae" in s2:
             seed_everything(int(seed))
@@ -194,7 +234,8 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
                 torch.cuda.synchronize()
             ms = (time.perf_counter() - t0) * 1000.0
             out_cvae = _tensor_to_pil(img)
-            timings.append(f"**cVAE:** `{ms:.1f} ms`")
+            ms_cvae = f"{ms:.1f} ms"
+            timings.append(f"**cVAE:** `{ms_cvae}`")
 
         if "cgan" in s2:
             seed_everything(int(seed))
@@ -206,7 +247,8 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
                 torch.cuda.synchronize()
             ms = (time.perf_counter() - t0) * 1000.0
             out_cgan = _tensor_to_pil(img)
-            timings.append(f"**cGAN:** `{ms:.1f} ms`")
+            ms_cgan = f"{ms:.1f} ms"
+            timings.append(f"**cGAN:** `{ms_cgan}`")
 
         if "cddpm" in s2:
             seed_everything(int(seed))
@@ -225,17 +267,28 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
                 torch.cuda.synchronize()
             ms = (time.perf_counter() - t0) * 1000.0
             out_cddpm = _tensor_to_pil(img)
-            timings.append(f"**cDDPM (DDIM-{int(ddim_steps)}, CFG={cfg_scale:.1f}):** `{ms:.1f} ms`")
+            ms_cddpm = f"{ms:.1f} ms (DDIM-{int(ddim_steps)}, CFG={cfg_scale:.1f})"
+            timings.append(f"**cDDPM:** `{ms_cddpm}`")
 
+        html = _render_cards_html(
+            [
+                ("Mask 8 màu lượng tử hóa", quant_pil, f"Đầu vào {image_size}×{image_size}"),
+                ("cVAE (256×256)", out_cvae, f"Thời gian sinh: {ms_cvae}"),
+                ("cGAN — Pix2Pix (256×256)", out_cgan, f"Thời gian sinh: {ms_cgan}"),
+                ("cDDPM — CFG DDIM (256×256)", out_cddpm, f"Thời gian sinh: {ms_cddpm}"),
+            ],
+            cols=2,
+        )
         status = " | ".join(timings) if timings else "Chưa tìm thấy checkpoint Giai đoạn 2 trong `--stage2_dir`."
-        return quant_pil, out_cvae, out_cgan, out_cddpm, status
+        return html, status
 
     @torch.no_grad()
     def run_unconditional(
         seed_a: int, seed_b: int, alpha: float, ddim_steps: int
-    ) -> Tuple[Optional[Image.Image], Optional[Image.Image], Optional[Image.Image], str]:
+    ) -> Tuple[str, str]:
         timings = []
         out_vae = out_gan = out_ddpm = None
+        ms_vae = ms_gan = ms_ddpm = "—"
 
         if "vae" in s1:
             g1 = torch.Generator(device=device).manual_seed(int(seed_a))
@@ -249,7 +302,8 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
             img = s1["vae"].decode(z)
             if device.type == "cuda":
                 torch.cuda.synchronize()
-            timings.append(f"**Conv-VAE:** `{(time.perf_counter() - t0) * 1000:.1f} ms`")
+            ms_vae = f"{(time.perf_counter() - t0) * 1000:.1f} ms"
+            timings.append(f"**Conv-VAE:** `{ms_vae}`")
             out_vae = _tensor_to_pil(img)
 
         if "dcgan" in s1:
@@ -264,7 +318,8 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
             img = s1["dcgan"](z)
             if device.type == "cuda":
                 torch.cuda.synchronize()
-            timings.append(f"**DCGAN:** `{(time.perf_counter() - t0) * 1000:.1f} ms`")
+            ms_gan = f"{(time.perf_counter() - t0) * 1000:.1f} ms"
+            timings.append(f"**DCGAN:** `{ms_gan}`")
             out_gan = _tensor_to_pil(img)
 
         if "ddpm" in s1:
@@ -286,11 +341,20 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
                 )
             if device.type == "cuda":
                 torch.cuda.synchronize()
-            timings.append(f"**DDPM (DDIM-{int(ddim_steps)}):** `{(time.perf_counter() - t0) * 1000:.1f} ms`")
+            ms_ddpm = f"{(time.perf_counter() - t0) * 1000:.1f} ms (DDIM-{int(ddim_steps)})"
+            timings.append(f"**DDPM:** `{ms_ddpm}`")
             out_ddpm = _tensor_to_pil(img)
 
+        html = _render_cards_html(
+            [
+                ("Conv-VAE (256×256)", out_vae, f"Thời gian sinh: {ms_vae}"),
+                ("DCGAN (256×256)", out_gan, f"Thời gian sinh: {ms_gan}"),
+                ("DDPM / DDIM (256×256)", out_ddpm, f"Thời gian sinh: {ms_ddpm}"),
+            ],
+            cols=3,
+        )
         status = " | ".join(timings) if timings else "Chưa tìm thấy checkpoint Giai đoạn 1 trong `--stage1_dir`."
-        return out_vae, out_gan, out_ddpm, status
+        return html, status
 
     def load_preset(name: str):
         arr = np.array(presets[name], dtype=np.uint8)
@@ -330,12 +394,10 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
                         gen_btn = gr.Button("Sinh ảnh phong cảnh (cVAE vs cGAN vs cDDPM)", variant="primary")
 
                     with gr.Column(scale=2):
-                        with gr.Row():
-                            out_mask = gr.Image(label="Mask 8 màu lượng tử hóa", type="pil")
-                            out_cvae = gr.Image(label="cVAE (256×256)", type="pil")
-                        with gr.Row():
-                            out_cgan = gr.Image(label="cGAN — Pix2Pix (256×256)", type="pil")
-                            out_cddpm = gr.Image(label="cDDPM — CFG DDIM (256×256)", type="pil")
+                        cond_gallery = gr.HTML(
+                            '<div style="padding:24px;text-align:center;color:#64748b;border:1px dashed #cbd5e1;border-radius:10px;">'
+                            'Bấm <b>Nạp Preset</b> hoặc vẽ trực tiếp rồi nhấn <b>Sinh ảnh phong cảnh</b>.</div>'
+                        )
                         cond_status = gr.Markdown("Sẵn sàng.")
 
                 preset_btn.click(load_preset, inputs=[preset_dd], outputs=[canvas])
@@ -343,7 +405,7 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
                 gen_btn.click(
                     run_conditional,
                     inputs=[canvas, seed_in, steps_sl, cfg_sl],
-                    outputs=[out_mask, out_cvae, out_cgan, out_cddpm, cond_status],
+                    outputs=[cond_gallery, cond_status],
                 )
 
             # TAB 2: STAGE 1 UNCONDITIONAL & INTERPOLATION
@@ -356,10 +418,10 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
                 with gr.Row():
                     s1_rand_btn = gr.Button("Đổi cặp Seed ngẫu nhiên")
                     s1_gen_btn = gr.Button("Sinh / Nội suy (VAE vs DCGAN vs DDPM)", variant="primary")
-                with gr.Row():
-                    s1_vae = gr.Image(label="Conv-VAE (256×256)", type="pil")
-                    s1_gan = gr.Image(label="DCGAN (256×256)", type="pil")
-                    s1_ddpm = gr.Image(label="DDPM / DDIM (256×256)", type="pil")
+                s1_gallery = gr.HTML(
+                    '<div style="padding:24px;text-align:center;color:#64748b;border:1px dashed #cbd5e1;border-radius:10px;">'
+                    'Bấm <b>Sinh / Nội suy</b> để so sánh trực tiếp 3 mô hình Giai đoạn 1.</div>'
+                )
                 s1_status = gr.Markdown("Sẵn sàng.")
 
                 s1_rand_btn.click(
@@ -369,7 +431,7 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
                 s1_gen_btn.click(
                     run_unconditional,
                     inputs=[s1_seed_a, s1_seed_b, s1_alpha, s1_steps],
-                    outputs=[s1_vae, s1_gan, s1_ddpm, s1_status],
+                    outputs=[s1_gallery, s1_status],
                 )
 
     return demo
