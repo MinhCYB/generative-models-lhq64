@@ -41,9 +41,62 @@ from src.semantic import (
 from src.utils import get_device, seed_everything, slerp, tensor_to_uint8_images
 
 
+def _render_strip_html(
+    rows: List[Tuple[str, str, Optional[List[Image.Image]], List[float]]],
+) -> str:
+    """Render per-model SLERP interpolation strips (Seed A -> intermediate -> Seed B)."""
+    blocks = []
+    for title, timing_label, imgs, alphas in rows:
+        n = len(alphas)
+        if imgs is not None:
+            cells = []
+            for idx, (im, a) in enumerate(zip(imgs, alphas)):
+                if idx == 0:
+                    tag = "Seed A (α=0.00)"
+                    border = "2px solid #2563eb"
+                elif idx == n - 1:
+                    tag = "Seed B (α=1.00)"
+                    border = "2px solid #16a34a"
+                else:
+                    tag = f"α = {a:.2f}"
+                    border = "1px solid #cbd5e1"
+                cells.append(
+                    f'<div style="text-align:center;">'
+                    f'<img src="{_pil_to_b64(im)}" '
+                    f'style="width:100%;aspect-ratio:1/1;object-fit:contain;border-radius:8px;'
+                    f'border:{border};display:block;" />'
+                    f'<div style="font-size:11px;color:#334155;margin-top:4px;font-weight:600;">{tag}</div>'
+                    f"</div>"
+                )
+            grid = (
+                f'<div style="display:grid;grid-template-columns:repeat({n},minmax(0,1fr));gap:10px;">'
+                + "".join(cells)
+                + "</div>"
+            )
+        else:
+            grid = (
+                '<div style="padding:20px;text-align:center;background:#f1f5f9;color:#64748b;'
+                'border-radius:8px;font-size:13px;">Chưa có checkpoint</div>'
+            )
+        blocks.append(
+            f'<div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;'
+            f'padding:12px;margin-bottom:12px;">'
+            f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">'
+            f'<span style="font-weight:700;font-size:14px;color:#0f172a;">{title}</span>'
+            f'<span style="font-size:12px;color:#475569;">{timing_label}</span>'
+            f"</div>{grid}</div>"
+        )
+    return "".join(blocks)
+
+
 def _tensor_to_pil(t: torch.Tensor) -> Image.Image:
     arr = tensor_to_uint8_images(t)[0]
     return Image.fromarray(arr)
+
+
+def _tensor_batch_to_pils(t: torch.Tensor) -> List[Image.Image]:
+    arrs = tensor_to_uint8_images(t)
+    return [Image.fromarray(arrs[i]) for i in range(arrs.shape[0])]
 
 
 def _pil_to_b64(img: Image.Image) -> str:
@@ -284,8 +337,10 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
 
     @torch.no_grad()
     def run_unconditional(
-        seed_a: int, seed_b: int, alpha: float, ddim_steps: int
+        seed_a: int, seed_b: int, num_frames: int, ddim_steps: int
     ) -> Tuple[str, str]:
+        n = max(3, int(num_frames))
+        alphas = [i / (n - 1) for i in range(n)]
         timings = []
         out_vae = out_gan = out_ddpm = None
         ms_vae = ms_gan = ms_ddpm = "—"
@@ -293,65 +348,64 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
         if "vae" in s1:
             g1 = torch.Generator(device=device).manual_seed(int(seed_a))
             g2 = torch.Generator(device=device).manual_seed(int(seed_b))
-            z1 = torch.randn((1, s1["vae"].latent_dim), generator=g1, device=device)
-            z2 = torch.randn((1, s1["vae"].latent_dim), generator=g2, device=device)
-            z = slerp(z1[0], z2[0], float(alpha)).unsqueeze(0)
+            z1 = torch.randn((s1["vae"].latent_dim,), generator=g1, device=device)
+            z2 = torch.randn((s1["vae"].latent_dim,), generator=g2, device=device)
+            z_batch = torch.stack([slerp(z1, z2, a) for a in alphas], dim=0)
             if device.type == "cuda":
                 torch.cuda.synchronize()
             t0 = time.perf_counter()
-            img = s1["vae"].decode(z)
+            imgs = s1["vae"].decode(z_batch)
             if device.type == "cuda":
                 torch.cuda.synchronize()
-            ms_vae = f"{(time.perf_counter() - t0) * 1000:.1f} ms"
+            ms_vae = f"{(time.perf_counter() - t0) * 1000:.1f} ms ({n} ảnh)"
             timings.append(f"**Conv-VAE:** `{ms_vae}`")
-            out_vae = _tensor_to_pil(img)
+            out_vae = _tensor_batch_to_pils(imgs)
 
         if "dcgan" in s1:
             g1 = torch.Generator(device=device).manual_seed(int(seed_a))
             g2 = torch.Generator(device=device).manual_seed(int(seed_b))
-            z1 = torch.randn((1, s1["dcgan"].latent_dim), generator=g1, device=device)
-            z2 = torch.randn((1, s1["dcgan"].latent_dim), generator=g2, device=device)
-            z = slerp(z1[0], z2[0], float(alpha)).unsqueeze(0)
+            z1 = torch.randn((s1["dcgan"].latent_dim,), generator=g1, device=device)
+            z2 = torch.randn((s1["dcgan"].latent_dim,), generator=g2, device=device)
+            z_batch = torch.stack([slerp(z1, z2, a) for a in alphas], dim=0)
             if device.type == "cuda":
                 torch.cuda.synchronize()
             t0 = time.perf_counter()
-            img = s1["dcgan"](z)
+            imgs = s1["dcgan"](z_batch)
             if device.type == "cuda":
                 torch.cuda.synchronize()
-            ms_gan = f"{(time.perf_counter() - t0) * 1000:.1f} ms"
+            ms_gan = f"{(time.perf_counter() - t0) * 1000:.1f} ms ({n} ảnh)"
             timings.append(f"**DCGAN:** `{ms_gan}`")
-            out_gan = _tensor_to_pil(img)
+            out_gan = _tensor_batch_to_pils(imgs)
 
         if "ddpm" in s1:
             g1 = torch.Generator(device=device).manual_seed(int(seed_a))
             g2 = torch.Generator(device=device).manual_seed(int(seed_b))
-            n1 = torch.randn((1, 3, image_size, image_size), generator=g1, device=device)
-            n2 = torch.randn((1, 3, image_size, image_size), generator=g2, device=device)
-            noise = slerp(n1[0], n2[0], float(alpha)).unsqueeze(0)
+            n1 = torch.randn((3, image_size, image_size), generator=g1, device=device)
+            n2 = torch.randn((3, image_size, image_size), generator=g2, device=device)
+            noise_batch = torch.stack([slerp(n1, n2, a) for a in alphas], dim=0)
             if device.type == "cuda":
                 torch.cuda.synchronize()
             t0 = time.perf_counter()
             with torch.amp.autocast("cuda", enabled=device.type == "cuda"):
-                img = s1["ddpm"].sample_ddim(
-                    (1, 3, image_size, image_size),
+                imgs = s1["ddpm"].sample_ddim(
+                    (n, 3, image_size, image_size),
                     device,
                     steps=int(ddim_steps),
                     eta=0.0,
-                    noise=noise,
+                    noise=noise_batch,
                 )
             if device.type == "cuda":
                 torch.cuda.synchronize()
-            ms_ddpm = f"{(time.perf_counter() - t0) * 1000:.1f} ms (DDIM-{int(ddim_steps)})"
+            ms_ddpm = f"{(time.perf_counter() - t0) * 1000:.1f} ms ({n} ảnh · DDIM-{int(ddim_steps)})"
             timings.append(f"**DDPM:** `{ms_ddpm}`")
-            out_ddpm = _tensor_to_pil(img)
+            out_ddpm = _tensor_batch_to_pils(imgs)
 
-        html = _render_cards_html(
+        html = _render_strip_html(
             [
-                ("Conv-VAE (256×256)", out_vae, f"Thời gian sinh: {ms_vae}"),
-                ("DCGAN (256×256)", out_gan, f"Thời gian sinh: {ms_gan}"),
-                ("DDPM / DDIM (256×256)", out_ddpm, f"Thời gian sinh: {ms_ddpm}"),
-            ],
-            cols=3,
+                ("Conv-VAE (256×256) — Dải nội suy SLERP", f"Thời gian sinh: {ms_vae}", out_vae, alphas),
+                ("DCGAN (256×256) — Dải nội suy SLERP", f"Thời gian sinh: {ms_gan}", out_gan, alphas),
+                ("DDPM / DDIM (256×256) — Dải nội suy SLERP", f"Thời gian sinh: {ms_ddpm}", out_ddpm, alphas),
+            ]
         )
         status = " | ".join(timings) if timings else "Chưa tìm thấy checkpoint Giai đoạn 1 trong `--stage1_dir`."
         return html, status
@@ -410,17 +464,21 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
 
             # TAB 2: STAGE 1 UNCONDITIONAL & INTERPOLATION
             with gr.Tab("2. Sinh ngẫu nhiên & Nội suy (Unconditional)"):
+                gr.Markdown(
+                    "Hiển thị trực tiếp **ảnh đầu (Seed A · viền xanh dương)** → các bước chuyển tiếp SLERP → "
+                    "**ảnh đích (Seed B · viền xanh lá)** cho cả 3 mô hình Giai đoạn 1."
+                )
                 with gr.Row():
-                    s1_seed_a = gr.Number(value=42, precision=0, label="Seed A")
-                    s1_seed_b = gr.Number(value=123, precision=0, label="Seed B")
-                    s1_alpha = gr.Slider(0.0, 1.0, value=0.0, step=0.1, label="Nội suy SLERP α (0 → 1)")
+                    s1_seed_a = gr.Number(value=42, precision=0, label="Seed A (α = 0.0)")
+                    s1_seed_b = gr.Number(value=123, precision=0, label="Seed B (α = 1.0)")
+                    s1_num_frames = gr.Slider(3, 7, value=5, step=2, label="Số khung nội suy (SLERP)")
                     s1_steps = gr.Slider(20, 100, value=50, step=10, label="DDIM Steps")
                 with gr.Row():
                     s1_rand_btn = gr.Button("Đổi cặp Seed ngẫu nhiên")
-                    s1_gen_btn = gr.Button("Sinh / Nội suy (VAE vs DCGAN vs DDPM)", variant="primary")
+                    s1_gen_btn = gr.Button("Sinh dải nội suy (VAE vs DCGAN vs DDPM)", variant="primary")
                 s1_gallery = gr.HTML(
                     '<div style="padding:24px;text-align:center;color:#64748b;border:1px dashed #cbd5e1;border-radius:10px;">'
-                    'Bấm <b>Sinh / Nội suy</b> để so sánh trực tiếp 3 mô hình Giai đoạn 1.</div>'
+                    'Bấm <b>Sinh dải nội suy</b> để xem ảnh Seed A → chuyển tiếp → Seed B của cả 3 mô hình Giai đoạn 1.</div>'
                 )
                 s1_status = gr.Markdown("Sẵn sàng.")
 
@@ -430,7 +488,7 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
                 )
                 s1_gen_btn.click(
                     run_unconditional,
-                    inputs=[s1_seed_a, s1_seed_b, s1_alpha, s1_steps],
+                    inputs=[s1_seed_a, s1_seed_b, s1_num_frames, s1_steps],
                     outputs=[s1_gallery, s1_status],
                 )
 
