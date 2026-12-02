@@ -293,8 +293,8 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
         return out_vae, out_gan, out_ddpm, status
 
     def load_preset(name: str):
-        pil = presets[name]
-        return np.array(pil, dtype=np.uint8)
+        arr = np.array(presets[name], dtype=np.uint8)
+        return {"background": arr, "layers": [], "composite": arr}
 
     with gr.Blocks(title="Đề tài 4 — So sánh Mô hình Sinh Ảnh (VAE / GAN / DDPM)") as demo:
         gr.Markdown(
@@ -309,8 +309,8 @@ def build_demo(stage1_dir: Path, stage2_dir: Path, image_size: int = 256) -> gr.
                 with gr.Row():
                     with gr.Column(scale=1):
                         canvas = gr.ImageEditor(
-                            label="Bảng vẽ Semantic (chọn 1 trong 8 màu cọ bên dưới)",
-                            value=np.array(presets[preset_names[1]], dtype=np.uint8),
+                            label="Bảng vẽ Semantic (bấm Nạp Preset hoặc vẽ bằng 8 màu cọ)",
+                            value=None,
                             type="numpy",
                             brush=gr.Brush(colors=PALETTE_HEX, default_color="#87CEEB", default_size=28),
                             canvas_size=(image_size, image_size),
