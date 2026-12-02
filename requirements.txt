@@ -12,3 +12,5 @@ tensorboard>=2.15.0
 wandb>=0.16.0
 diffusers>=0.27.0
 accelerate>=0.28.0
+transformers>=4.40.0
+gradio>=4.36.0

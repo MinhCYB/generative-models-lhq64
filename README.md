@@ -1,6 +1,7 @@
 # Đề tài 4: So sánh Mô hình Sinh Ảnh — VAE, DCGAN và DDPM trên LHQ (256×256)
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MinhCYB/generative-models-lhq64/blob/main/notebooks/colab_runner.ipynb)
+[![Stage 1 (Unconditional) in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MinhCYB/generative-models-lhq64/blob/main/notebooks/colab_runner.ipynb)
+[![Stage 2 (Conditional + Demo) in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MinhCYB/generative-models-lhq64/blob/main/notebooks/colab_cond_runner.ipynb)
 
 Bài tập lớn môn **Học sâu** (Đề tài 4): Tự cài đặt từ đầu 3 họ mô hình sinh ảnh (**Conv-VAE**, **DCGAN**, **DDPM/DDIM**) bằng PyTorch trên cùng một tập dữ liệu ảnh phong cảnh **LHQ (`256×256`, hỗ trợ linh hoạt `64/128/256`)**, và đánh giá có kiểm soát theo khung lý thuyết **Generative Learning Trilemma** *(Chất lượng ảnh – Độ đa dạng – Tốc độ sinh)*.
 
@@ -118,6 +119,13 @@ python eval.py \
 
 ---
 
-## 4. Ghi chú phần tự cài đặt vs Thư viện
-- **Nhóm tự cài đặt từ đầu:** Toàn bộ kiến trúc và vòng huấn luyện của `ConvVAE`, `DCGAN`, `DDPM/DDIM` (U-Net, sinusoidal time embedding, attention block, cosine/linear noise schedule, EMA) trong `src/models/` và `train_*.py`.
-- **Thư viện bên ngoài:** `PyTorch`/`torchvision`, `torch-fidelity` (FID/KID), `lpips` (Intra-LPIPS), `datasets` (stream LHQ256), `diffusers` (chỉ dùng cho mốc tham chiếu pretrained `generate_reference.py`).
+## 4. Giai đoạn 2: Mở rộng Conditional Semantic-to-Landscape (256×256) & Demo Gradio
+
+- **Trích xuất nhãn 8 màu tự động (`scripts/extract_masks.py`):** Dùng pretrained `nvidia/segformer-b2-finetuned-ade-512-512` ánh xạ 150 lớp ADE20K về 8 lớp phong cảnh cơ bản (*Trời, Nước, Núi, Cây, Cỏ, Đất/Cát, Công trình, Khác*).
+- **3 mô hình Conditional tự cài đặt từ đầu:** `cVAE` (`src/models/cvae.py`), `cGAN` Pix2Pix U-Net + PatchGAN (`src/models/cgan.py`), `cDDPM` với Classifier-Free Guidance & Dynamic Thresholding (`src/models/cddpm.py`).
+- **Đánh giá Giai đoạn 2 (`eval_cond.py`):** FID, KID, Semantic Alignment (`mIoU`, `Pixel Accuracy`) và Multi-modal Diversity (`Cond-LPIPS` trên 5 seed / 1 mask).
+- **Demo tương tác (`app_gradio.py`):** 2 Tab — vẽ trực tiếp 8 màu cọ so sánh `cVAE | cGAN | cDDPM` và sinh/nội suy Giai đoạn 1.
+
+## 5. Ghi chú phần tự cài đặt vs Thư viện
+- **Nhóm tự cài đặt từ đầu:** Toàn bộ kiến trúc và vòng huấn luyện của `ConvVAE`, `DCGAN`, `DDPM/DDIM` (Giai đoạn 1) và `ConditionalConvVAE`, `ConditionalUNetGenerator` + `PatchGANDiscriminator`, `ConditionalGaussianDiffusion` (Giai đoạn 2) trong `src/models/` và `train_*.py`.
+- **Thư viện bên ngoài:** `PyTorch`/`torchvision`, `torch-fidelity` (FID/KID), `lpips` (LPIPS), `datasets` (stream LHQ256), `diffusers` (chỉ dùng cho mốc tham chiếu pretrained `generate_reference.py`), `transformers` (SegFormer-ADE20K trích xuất pseudo-mask & đo mIoU), `gradio` (giao diện demo).
