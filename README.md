@@ -1,131 +1,155 @@
-# Đề tài 4: So sánh Mô hình Sinh Ảnh — VAE, DCGAN và DDPM trên LHQ (256×256)
+# Đề tài 4: So sánh Mô hình Sinh Ảnh — VAE, GAN và DDPM/DDIM trên LHQ (256×256)
 
-[![Stage 1 (Unconditional) in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MinhCYB/generative-models-lhq64/blob/main/notebooks/colab_runner.ipynb)
-[![Stage 2 (Conditional + Demo) in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MinhCYB/generative-models-lhq64/blob/main/notebooks/colab_cond_runner.ipynb)
+| Giai đoạn | Notebook Google Colab | Nhật ký huấn luyện (W&B) |
+|---|---|---|
+| **Giai đoạn 1 — Unconditional (`VAE · DCGAN · DDPM`)** | [![Open Stage 1 in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MinhCYB/generative-models-lhq64/blob/main/notebooks/colab_runner.ipynb) | [W&B Project: `dl-topic4`](https://forge.coreweave.com/wandb/minhdangquang242006-uet-/dl-topic4/overview) |
+| **Giai đoạn 2 — Conditional Semantic-to-Landscape (`cVAE · cGAN · cDDPM` + Gradio Demo)** | [![Open Stage 2 in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MinhCYB/generative-models-lhq64/blob/main/notebooks/colab_cond_runner.ipynb) | [W&B Project: `dl-topic4-cond`](https://forge.coreweave.com/wandb/minhdangquang242006-uet-/dl-topic4-cond/overview) |
 
-Bài tập lớn môn **Học sâu** (Đề tài 4): Tự cài đặt từ đầu 3 họ mô hình sinh ảnh (**Conv-VAE**, **DCGAN**, **DDPM/DDIM**) bằng PyTorch trên cùng một tập dữ liệu ảnh phong cảnh **LHQ (`256×256`, hỗ trợ linh hoạt `64/128/256`)**, và đánh giá có kiểm soát theo khung lý thuyết **Generative Learning Trilemma** *(Chất lượng ảnh – Độ đa dạng – Tốc độ sinh)*.
+Bài tập lớn môn **Học sâu** (Đề tài 4): Tự cài đặt từ đầu 3 họ mô hình sinh ảnh (**VAE**, **GAN**, **Diffusion — DDPM/DDIM**) bằng PyTorch trên cùng bộ dữ liệu ảnh phong cảnh **LHQ (`256×256`, 15.000 ảnh: 10k train / 1k val / 4k test)**, huấn luyện trên **Google Colab Pro (NVIDIA L4 GPU — 22.5 GB VRAM)**, và phân tích có kiểm soát theo khung lý thuyết **Generative Learning Trilemma** *(Chất lượng ảnh – Độ đa dạng – Tốc độ sinh)* ở cả hai bài toán:
+1. **Giai đoạn 1 (Unconditional):** `Conv-VAE`, `DCGAN (Hinge + TTUR)`, `DDPM/DDIM (Min-SNR-γ=5)` + đối chiếu với mốc tham chiếu Pretrained (`crab27/ddpm-landscape`).
+2. **Giai đoạn 2 (Conditional Semantic-to-Landscape & Demo tương tác):** `cVAE`, `cGAN (Pix2Pix U-Net + PatchGAN)`, `cDDPM (CFG + Dynamic Thresholding)` kèm ứng dụng vẽ phong cảnh 8 màu trực quan bằng **Gradio**.
 
 ---
 
-## 1. Cấu trúc thư mục
+## 1. Kết quả thực nghiệm chính (256×256, 4.000 Real vs 4.000 Gen, NVIDIA L4)
+
+### Giai đoạn 1 — Sinh ảnh không điều kiện (Unconditional)
+
+| Mô hình | FID (↓) | KID (↓) | Precision (↑) | Recall (↑) | Intra-LPIPS (↑) | Tốc độ (ms/ảnh) | Peak VRAM (MB) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Conv-VAE** (80 ep, 7.6M) | 280.14 | 0.3297 | 0.003 | 0.000 | 0.459 | 36.89 | 1,248 |
+| **DCGAN — Hinge + TTUR** (100 ep, 4.4M G) | 81.30 | 0.0559 | 0.407 | 0.077 | 0.747 | **34.77** | **1,030** |
+| **DDPM — DDIM-20** (120 ep, 13.1M) | 78.95 | 0.0455 | 0.615 | 0.234 | 0.770 | 184.61 | 11,539 |
+| **DDPM — DDIM-50** *(Pareto)* | 69.93 | 0.0394 | 0.656 | **0.272** | 0.782 | 392.15 | 11,539 |
+| **DDPM — DDIM-100** | 67.84 | 0.0382 | 0.658 | 0.271 | **0.788** | 739.67 | 11,539 |
+| **DDPM — DDIM-250** | **65.16** | **0.0360** | **0.669** | 0.264 | 0.784 | 1,787.68 | 11,539 |
+| *Ref. Pretrained (`crab27/ddpm-landscape`, 114M, 90k ảnh)* | *24.82* | *0.0093* | *0.695* | *0.549* | *0.718* | *1,574.04* | *—* |
+
+### Giai đoạn 2 — Sinh ảnh có điều kiện Semantic-to-Landscape (8 lớp)
+
+| Mô hình | FID (↓) | KID (↓) | mIoU (↑) | Pixel Acc (↑) | Cond-LPIPS (↑) | Tốc độ (ms/ảnh) | Peak VRAM (MB) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **cVAE** (60 ep, 7.6M) | 192.29 | 0.2220 | 0.261 | 68.6% | 0.344 | **39.42** | **2,026** |
+| **cGAN — Pix2Pix** (60 ep, 12.5M G) | 110.70 | 0.0965 | 0.414 | 76.2% | 0.137 | 42.10 | 2,087 |
+| **cDDPM — CFG=2.0, DDIM-50** (100 ep, 13.1M) | **33.60** | **0.0136** | **0.416** | **81.6%** | **0.520** | 808.62 | 11,736 |
+
+---
+
+## 2. Cấu trúc thư mục
 
 ```text
 .
 ├── notebooks/
-│   └── colab_runner.ipynb       # Notebook chạy trọn gói trên Google Colab
+│   ├── colab_runner.ipynb           # Notebook Google Colab — Giai đoạn 1 (Unconditional)
+│   └── colab_cond_runner.ipynb      # Notebook Google Colab — Giai đoạn 2 (Conditional + Gradio Demo)
 ├── scripts/
-│   ├── prepare_data.py          # Stream 15k ảnh từ yaboidimsum/LHQ256 -> chia 10k/1k/4k (64x64 PNG)
-│   └── generate_reference.py    # Sinh 4,000 ảnh 64x64 từ pretrained LHQ-256 (Reference Upper-Bound)
+│   ├── prepare_data.py              # Stream 15k ảnh từ larrygzlb1994/lhq_256 -> chia 10k/1k/4k (256x256 PNG)
+│   ├── extract_masks.py             # Trích xuất 15k semantic mask 8 lớp bằng SegFormer-ADE20K
+│   └── generate_reference.py        # Sinh 4,000 ảnh 256x256 từ pretrained crab27/ddpm-landscape
 ├── src/
-│   ├── data.py                  # Dataset & DataLoader chuẩn hóa cho cả 3 mô hình
-│   ├── utils.py                 # Seed, EMA, checkpoint, logger (TensorBoard/W&B), vẽ lưới ảnh
+│   ├── data.py                      # Dataset & DataLoader cho Giai đoạn 1
+│   ├── data_cond.py                 # Paired (Image, 8-class Semantic Mask) Dataset cho Giai đoạn 2
+│   ├── semantic.py                  # Bảng 8 màu phong cảnh, ánh xạ ADE20K -> 8 lớp & 6 preset mẫu
+│   ├── utils.py                     # Seed, EMA (warmup), checkpoint, SLERP, logger (JSONL/TB/W&B)
 │   └── models/
-│       ├── vae.py               # Convolutional Beta-VAE (64x64)
-│       ├── dcgan.py             # DCGAN Generator & Discriminator (64x64)
-│       └── ddpm.py              # UNet nhỏ + DDPM (1000 bước) & DDIM sampler
-├── train_vae.py                 # Huấn luyện, sinh ảnh đánh giá & nội suy cho VAE
-├── train_dcgan.py               # Huấn luyện, sinh ảnh đánh giá & nội suy cho DCGAN
-├── train_ddpm.py                # Huấn luyện (EMA + AMP fp16), sinh ảnh DDPM/DDIM & nội suy
-├── eval.py                      # Script đánh giá dùng chung: FID, KID, P&R, Intra-LPIPS, NN-check
+│       ├── vae.py                   # ConvVAE (64/128/256)
+│       ├── dcgan.py                 # DCGAN Generator (Upsample+Conv2d) & Discriminator (Spectral Norm)
+│       ├── ddpm.py                  # CompactUNet (~13M) + GaussianDiffusion (Cosine, Min-SNR-γ, DDIM)
+│       ├── cvae.py                  # ConditionalConvVAE (mask-conditioned)
+│       ├── cgan.py                  # ConditionalUNetGenerator (Pix2Pix) + PatchGANDiscriminator
+│       └── cddpm.py                 # ConditionalGaussianDiffusion (CFG + Imagen Dynamic Thresholding)
+├── train_vae.py                     # Huấn luyện & lấy mẫu Conv-VAE
+├── train_dcgan.py                   # Huấn luyện & lấy mẫu DCGAN (Hinge + TTUR)
+├── train_ddpm.py                    # Huấn luyện & lấy mẫu DDPM/DDIM + Ablation số bước
+├── eval.py                          # Đánh giá Giai đoạn 1: FID, KID, P&R, Intra-LPIPS, NN-check
+├── train_cvae.py                    # Huấn luyện & lấy mẫu cVAE (Giai đoạn 2)
+├── train_cgan.py                    # Huấn luyện & lấy mẫu cGAN Pix2Pix (Giai đoạn 2)
+├── train_cddpm.py                   # Huấn luyện & lấy mẫu cDDPM + CFG DDIM (Giai đoạn 2)
+├── eval_cond.py                     # Đánh giá Giai đoạn 2: FID, KID, mIoU, Pixel Acc, Cond-LPIPS
+├── app_gradio.py                    # Ứng dụng Demo tương tác 2 Tab (Gradio)
 └── requirements.txt
 ```
 
 ---
 
-## 2. Cài đặt môi trường (Kaggle / Colab / Local)
+## 3. Cài đặt môi trường & Tái tạo kết quả (Google Colab Pro — NVIDIA L4)
+
+Cách nhanh nhất là mở trực tiếp 2 notebook ở đầu trang trên **Google Colab (GPU L4)**. Nếu chạy qua CLI:
 
 ```bash
 pip install -r requirements.txt
 ```
 
----
+### Giai đoạn 1 — Unconditional (`256×256`)
 
-## 3. Quy trình thực hiện & Tái tạo kết quả
-
-### Bước 1: Chuẩn bị tập dữ liệu LHQ `64×64` (15.000 ảnh, ~150 MB)
-Chạy 1 lần trên Kaggle/Colab để stream trực tiếp từ Hugging Face Parquet shards (`larrygzlb1994/lhq_256`), không cần tải bản gốc 155 GB:
-
+**Bước 1: Chuẩn bị dữ liệu LHQ `256×256` (15.000 ảnh từ Hugging Face Parquet shards):**
 ```bash
 python scripts/prepare_data.py \
-    --source hf \
-    --hf_dataset larrygzlb1994/lhq_256 \
-    --out_dir data/lhq64_15k \
+    --source hf --hf_dataset larrygzlb1994/lhq_256 \
+    --out_dir data/lhq256_15k \
     --num_train 10000 --num_val 1000 --num_test 4000 \
-    --image_size 64 --seed 42
+    --image_size 256 --seed 42
 ```
 
-*(Khuyên dùng: sau khi chạy xong trên Kaggle, lưu `data/lhq64_15k` thành một Kaggle Dataset riêng để mount lại trong 5 giây cho mọi lần train sau).*
-
-### Bước 2: Huấn luyện 3 mô hình tự cài đặt
-Mọi script đều hỗ trợ `--amp` (fp16), `--resume` (khôi phục checkpoint khi hết session Kaggle), `--log_dir` (TensorBoard) và `--wandb_project` (Weights & Biases).
-
-**1. Conv-VAE (~15–25 phút trên Kaggle T4):**
+**Bước 2: Huấn luyện 3 mô hình tự cài đặt** *(hỗ trợ `--amp`, `--resume`, `--wandb_project`)*:
 ```bash
-python train_vae.py \
-    --data_dir data/lhq64_15k \
-    --out_dir outputs/vae_beta1 \
-    --epochs 80 --batch_size 128 --lr 3e-4 --beta 1.0 --amp \
-    --num_gen 4000
+# 1. Conv-VAE (80 epochs)
+python train_vae.py --data_dir data/lhq256_15k --out_dir outputs/vae_beta1 \
+    --image_size 256 --epochs 80 --batch_size 64 --lr 3e-4 --latent_dim 256 --beta 1.0 --num_gen 4000 --amp
+
+# 2. DCGAN — Hinge Loss + TTUR + Spectral Norm (100 epochs)
+python train_dcgan.py --data_dir data/lhq256_15k --out_dir outputs/dcgan \
+    --image_size 256 --epochs 100 --batch_size 64 --lr_g 1e-4 --lr_d 4e-4 \
+    --loss_type hinge --spectral_norm --num_gen 4000 --amp
+
+# 3. DDPM nhỏ + Min-SNR-γ=5 + DDIM-50 (120 epochs)
+python train_ddpm.py --data_dir data/lhq256_15k --out_dir outputs/ddpm \
+    --image_size 256 --epochs 120 --batch_size 32 --grad_accum 1 --lr 2e-4 \
+    --min_snr_gamma 5.0 --sampler ddim --sample_steps 50 --num_gen 4000 --amp
 ```
 
-**2. DCGAN (~30–50 phút trên Kaggle T4):**
+**Bước 3: Ablation số bước DDIM (20 / 100 / 250), Reference Pretrained & Đánh giá thống nhất:**
 ```bash
-python train_dcgan.py \
-    --data_dir data/lhq64_15k \
-    --out_dir outputs/dcgan \
-    --epochs 100 --batch_size 128 --lr 2e-4 --spectral_norm --amp \
-    --num_gen 4000
-```
-
-**3. DDPM nhỏ + DDIM (~2–3.5 giờ trên Kaggle T4):**
-```bash
-python train_ddpm.py \
-    --data_dir data/lhq64_15k \
-    --out_dir outputs/ddpm \
-    --epochs 150 --batch_size 64 --lr 2e-4 --amp \
-    --num_gen 4000 --sample_steps 50 --sampler ddim
-```
-
-*Chạy ablation tốc độ–chất lượng cho DDIM (không cần train lại, dùng checkpoint đã lưu):*
-```bash
-for STEPS in 20 50 100 250; do
-  python train_ddpm.py \
-      --data_dir data/lhq64_15k \
-      --out_dir outputs/ddpm_ddim_${STEPS} \
-      --eval_only --checkpoint outputs/ddpm/checkpoints/latest.pt \
-      --num_gen 4000 --sample_steps ${STEPS} --sampler ddim --amp
+for STEPS in 20 100 250; do
+  python train_ddpm.py --data_dir data/lhq256_15k --out_dir outputs/ddpm_ddim_${STEPS} \
+      --image_size 256 --eval_only --checkpoint outputs/ddpm/checkpoints/latest.pt \
+      --sampler ddim --sample_steps ${STEPS} --num_gen 4000 --amp
 done
-```
 
-### Bước 3: Sinh ảnh mốc tham chiếu (Reference Upper-Bound từ Pretrained Paper)
-```bash
-python scripts/generate_reference.py \
-    --model_id crab27/ddpm-landscape \
-    --out_dir outputs/ref_pretrained_ddpm_lhq256_to_64 \
-    --num_gen 4000 --num_inference_steps 50 --batch_size 32
-```
+python scripts/generate_reference.py --model_id crab27/ddpm-landscape \
+    --out_dir outputs/ref_pretrained_ddpm_lhq --image_size 256 --num_gen 4000 --num_inference_steps 50
 
-### Bước 4: Đánh giá thống nhất bằng `eval.py`
-Chấm điểm mọi mô hình qua cùng một thước đo (`FID`, `KID`, `Precision`, `Recall`, `Intra-LPIPS`, lưới `8×8`, kiểm tra `Nearest-Neighbor`):
-
-```bash
-python eval.py \
-    --real_dir data/lhq64_15k/test \
-    --train_dir data/lhq64_15k/train \
-    --gen_dir outputs/ddpm/generated \
-    --timing_json outputs/ddpm/sampling_stats.json \
+python eval.py --real_dir data/lhq256_15k/test --train_dir data/lhq256_15k/train \
+    --gen_dir outputs/ddpm/generated --timing_json outputs/ddpm/sampling_stats.json \
     --out_dir outputs/ddpm/eval
 ```
 
+### Giai đoạn 2 — Conditional Semantic-to-Landscape (`256×256`) & Demo Gradio
+
+```bash
+# 1. Trích xuất 15,000 semantic mask 8 lớp (SegFormer-ADE20K)
+python scripts/extract_masks.py --data_dir data/lhq256_15k --mask_dir data/lhq256_15k_masks --image_size 256 --amp
+
+# 2. Huấn luyện cVAE (60 ep), cGAN Pix2Pix (60 ep), cDDPM + CFG (100 ep)
+python train_cvae.py --data_dir data/lhq256_15k --mask_dir data/lhq256_15k_masks \
+    --out_dir outputs_cond/cvae --image_size 256 --epochs 60 --batch_size 64 --lr 3e-4 --amp
+python train_cgan.py --data_dir data/lhq256_15k --mask_dir data/lhq256_15k_masks \
+    --out_dir outputs_cond/cgan --image_size 256 --epochs 60 --batch_size 32 --lr_g 1e-4 --lr_d 4e-4 --lambda_l1 15.0 --amp
+python train_cddpm.py --data_dir data/lhq256_15k --mask_dir data/lhq256_15k_masks \
+    --out_dir outputs_cond/cddpm --image_size 256 --epochs 100 --batch_size 32 --lr 2e-4 \
+    --min_snr_gamma 5.0 --p_uncond 0.1 --cfg_scale 2.0 --sample_steps 50 --amp
+
+# 3. Đánh giá thống nhất Giai đoạn 2
+python eval_cond.py --real_dir data/lhq256_15k/test --mask_dir data/lhq256_15k_masks/test \
+    --gen_dir outputs_cond/cddpm/generated --mm_dir outputs_cond/cddpm/multimodal \
+    --timing_json outputs_cond/cddpm/sampling_stats.json --out_dir outputs_cond/cddpm/eval
+
+# 4. Khởi chạy Demo Gradio 2 Tab
+python app_gradio.py --stage1_dir outputs --stage2_dir outputs_cond --image_size 256
+```
+
 ---
 
-## 4. Giai đoạn 2: Mở rộng Conditional Semantic-to-Landscape (256×256) & Demo Gradio
-
-- **Trích xuất nhãn 8 màu tự động (`scripts/extract_masks.py`):** Dùng pretrained `nvidia/segformer-b2-finetuned-ade-512-512` ánh xạ 150 lớp ADE20K về 8 lớp phong cảnh cơ bản (*Trời, Nước, Núi, Cây, Cỏ, Đất/Cát, Công trình, Khác*).
-- **3 mô hình Conditional tự cài đặt từ đầu:** `cVAE` (`src/models/cvae.py`), `cGAN` Pix2Pix U-Net + PatchGAN (`src/models/cgan.py`), `cDDPM` với Classifier-Free Guidance & Dynamic Thresholding (`src/models/cddpm.py`).
-- **Đánh giá Giai đoạn 2 (`eval_cond.py`):** FID, KID, Semantic Alignment (`mIoU`, `Pixel Accuracy`) và Multi-modal Diversity (`Cond-LPIPS` trên 5 seed / 1 mask).
-- **Demo tương tác (`app_gradio.py`):** 2 Tab — vẽ trực tiếp 8 màu cọ so sánh `cVAE | cGAN | cDDPM` và sinh/nội suy Giai đoạn 1.
-
-## 5. Ghi chú phần tự cài đặt vs Thư viện
-- **Nhóm tự cài đặt từ đầu:** Toàn bộ kiến trúc và vòng huấn luyện của `ConvVAE`, `DCGAN`, `DDPM/DDIM` (Giai đoạn 1) và `ConditionalConvVAE`, `ConditionalUNetGenerator` + `PatchGANDiscriminator`, `ConditionalGaussianDiffusion` (Giai đoạn 2) trong `src/models/` và `train_*.py`.
-- **Thư viện bên ngoài:** `PyTorch`/`torchvision`, `torch-fidelity` (FID/KID), `lpips` (LPIPS), `datasets` (stream LHQ256), `diffusers` (chỉ dùng cho mốc tham chiếu pretrained `generate_reference.py`), `transformers` (SegFormer-ADE20K trích xuất pseudo-mask & đo mIoU), `gradio` (giao diện demo).
+## 4. Ghi chú phần tự cài đặt vs Thư viện ngoài
+- **Tự cài đặt từ đầu:** Toàn bộ kiến trúc và vòng huấn luyện của `ConvVAE`, `DCGAN`, `DDPM/DDIM` (Giai đoạn 1) và `ConditionalConvVAE`, `ConditionalUNetGenerator` + `PatchGANDiscriminator`, `ConditionalGaussianDiffusion` (Giai đoạn 2) trong `src/models/` và `train_*.py`.
+- **Thư viện & mô hình hỗ trợ bên ngoài:** `PyTorch`/`torchvision`, `torch-fidelity` (FID/KID), `lpips` (LPIPS), `datasets` (stream LHQ256), `diffusers` (chỉ dùng cho mốc tham chiếu pretrained `generate_reference.py`), `transformers` (SegFormer-ADE20K trích xuất pseudo-mask & đo mIoU), `gradio` (giao diện demo).
