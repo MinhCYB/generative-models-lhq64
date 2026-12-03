@@ -1,9 +1,9 @@
 # Đề tài 4: So sánh Mô hình Sinh Ảnh — VAE, GAN và DDPM/DDIM trên LHQ (256×256)
 
-| Giai đoạn | Notebook Google Colab | Nhật ký huấn luyện (W&B) |
-|---|---|---|
-| **Giai đoạn 1 — Unconditional (`VAE · DCGAN · DDPM`)** | [![Open Stage 1 in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MinhCYB/generative-models-lhq64/blob/main/notebooks/colab_runner.ipynb) | [W&B Project: `dl-topic4`](https://forge.coreweave.com/wandb/minhdangquang242006-uet-/dl-topic4/overview) |
-| **Giai đoạn 2 — Conditional Semantic-to-Landscape (`cVAE · cGAN · cDDPM` + Gradio Demo)** | [![Open Stage 2 in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MinhCYB/generative-models-lhq64/blob/main/notebooks/colab_cond_runner.ipynb) | [W&B Project: `dl-topic4-cond`](https://forge.coreweave.com/wandb/minhdangquang242006-uet-/dl-topic4-cond/overview) |
+| Giai đoạn | Notebook Google Colab | Nhật ký huấn luyện (W&B) | Trọng số & Dữ liệu (Drive) |
+|---|---|---|---|
+| **Giai đoạn 1 — Unconditional (`VAE · DCGAN · DDPM`)** | [![Open Stage 1 in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MinhCYB/generative-models-lhq64/blob/main/notebooks/colab_runner.ipynb) | [W&B: `dl-topic4`](https://forge.coreweave.com/wandb/minhdangquang242006-uet-/dl-topic4/overview) | [Google Drive (Checkpoints & Outputs)](https://drive.google.com/drive/folders/15k4Kniqp62Onmam_PIvoxfBusIKtO1Fr?usp=drive_link) |
+| **Giai đoạn 2 — Conditional Semantic-to-Landscape (`cVAE · cGAN · cDDPM` + Gradio Demo)** | [![Open Stage 2 in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MinhCYB/generative-models-lhq64/blob/main/notebooks/colab_cond_runner.ipynb) | [W&B: `dl-topic4-cond`](https://forge.coreweave.com/wandb/minhdangquang242006-uet-/dl-topic4-cond/overview) | [Google Drive (Checkpoints & Outputs)](https://drive.google.com/drive/folders/15k4Kniqp62Onmam_PIvoxfBusIKtO1Fr?usp=drive_link) |
 
 Bài tập lớn môn **Học sâu** (Đề tài 4): Tự cài đặt từ đầu 3 họ mô hình sinh ảnh (**VAE**, **GAN**, **Diffusion — DDPM/DDIM**) bằng PyTorch trên cùng bộ dữ liệu ảnh phong cảnh **LHQ (`256×256`, 15.000 ảnh: 10k train / 1k val / 4k test)**, huấn luyện trên **Google Colab Pro (NVIDIA L4 GPU — 22.5 GB VRAM)**, và phân tích có kiểm soát theo khung lý thuyết **Generative Learning Trilemma** *(Chất lượng ảnh – Độ đa dạng – Tốc độ sinh)* ở cả hai bài toán:
 1. **Giai đoạn 1 (Unconditional):** `Conv-VAE`, `DCGAN (Hinge + TTUR)`, `DDPM/DDIM (Min-SNR-γ=5)` + đối chiếu với mốc tham chiếu Pretrained (`crab27/ddpm-landscape`).
