@@ -25,7 +25,8 @@ wandb/
 *.tfevents*
 
 # Local dev docs (keep on dev machine only)
-docs/
+docs/*
+!docs/Nhom02_DeTai04.pdf
 
 # OS / IDE
 .DS_Store

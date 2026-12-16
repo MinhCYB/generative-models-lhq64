@@ -4,7 +4,7 @@
 Nhóm 02 — Trường Đại học Công nghệ, Đại học Quốc gia Hà Nội (UET-VNU)  
 `{24022397, 24022386}@vnu.edu.vn`
 
-Bài tập lớn môn **Học sâu** — Đề tài 4: Mô hình sinh ảnh (VAE, GAN, Diffusion). Báo cáo cuối kỳ theo template ACL (`Nhom02_DeTai04.pdf`) được nộp riêng, không nằm trong repo.
+Bài tập lớn môn **Học sâu** — Đề tài 4: Mô hình sinh ảnh (VAE, GAN, Diffusion). Báo cáo cuối kỳ theo template ACL: [Nhom02_DeTai04.pdf](docs/Nhom02_DeTai04.pdf).
 
 | Giai đoạn | Notebook Google Colab | Nhật ký huấn luyện (W&B) |
 |---|---|---|
