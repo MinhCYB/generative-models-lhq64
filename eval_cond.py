@@ -3,7 +3,7 @@
 Computes:
   - FID & KID (mean ± std) via torch-fidelity
   - Semantic Alignment (mIoU & Pixel Accuracy) by re-segmenting generated images with SegFormer
-  - Multi-modal Diversity (Cond-LPIPS) across 5 random seeds per fixed semantic mask
+  - Multi-modal Diversity (Cond-LPIPS) & Multi-seed Semantic Alignment (mIoU across 5 seeds per mask)
   - Merges sampling_stats.json (params, train time, VRAM, ms/img) into metrics.json
 """
 
@@ -162,6 +162,106 @@ def compute_multimodal_lpips(
     return float(np.concatenate(all_dists).mean())
 
 
+@torch.no_grad()
+def compute_multimodal_semantic_alignment(
+    mm_dir: Path,
+    mask_dir: Path,
+    device: torch.device,
+    model_id: str = "nvidia/segformer-b2-finetuned-ade-512-512",
+    image_size: int = 256,
+    batch_size: int = 32,
+) -> Dict[str, object]:
+    """Measure mIoU and Pixel Accuracy across all random seeds in multimodal/ (e.g. 50 masks x 5 seeds)."""
+    if not mm_dir.exists():
+        return {}
+
+    # Group files by seed suffix: e.g. 000000_s0.png -> seed "0", mask stem "000000"
+    by_seed: Dict[str, List[Tuple[Path, Path]]] = {}
+    mask_stems = set()
+    for p in sorted(mm_dir.iterdir()):
+        if p.suffix.lower() not in IMAGE_EXTENSIONS or "_s" not in p.stem:
+            continue
+        stem, seed_tag = p.stem.rsplit("_s", 1)
+        mp = mask_dir / f"{stem}.png"
+        if not mp.exists():
+            continue
+        by_seed.setdefault(seed_tag, []).append((p, mp))
+        mask_stems.add(stem)
+
+    if not by_seed:
+        return {}
+
+    from transformers import AutoImageProcessor, SegformerForSemanticSegmentation
+
+    processor = AutoImageProcessor.from_pretrained(model_id)
+    model = SegformerForSemanticSegmentation.from_pretrained(model_id).to(device).eval()
+
+    per_seed = []
+    for seed_tag in sorted(by_seed.keys(), key=lambda x: int(x) if x.isdigit() else x):
+        pairs = by_seed[seed_tag]
+        inter = np.zeros(NUM_CLASSES, dtype=np.float64)
+        union = np.zeros(NUM_CLASSES, dtype=np.float64)
+        correct_pixels = 0
+        total_pixels = 0
+
+        for start in range(0, len(pairs), batch_size):
+            batch_pairs = pairs[start : start + batch_size]
+            pil_imgs = []
+            gt_masks = []
+            for gp, mp in batch_pairs:
+                with Image.open(gp) as im:
+                    pil_imgs.append(im.convert("RGB"))
+                with Image.open(mp) as mk:
+                    mk = mk.convert("L")
+                    if mk.size != (image_size, image_size):
+                        mk = mk.resize((image_size, image_size), Image.Resampling.NEAREST)
+                    gt_masks.append(np.array(mk, dtype=np.uint8))
+
+            inputs = processor(images=pil_imgs, return_tensors="pt")
+            pixel_values = inputs["pixel_values"].to(device, non_blocking=True)
+            with torch.amp.autocast("cuda", enabled=device.type == "cuda"):
+                logits = model(pixel_values=pixel_values).logits
+
+            up = F.interpolate(
+                logits.float(), size=(image_size, image_size), mode="bilinear", align_corners=False
+            )
+            preds = up.argmax(dim=1).cpu().numpy()
+
+            for pred_ade, gt in zip(preds, gt_masks):
+                pred = map_ade20k_to_8(pred_ade)
+                correct_pixels += int((pred == gt).sum())
+                total_pixels += gt.size
+                for c in range(NUM_CLASSES):
+                    p_c = pred == c
+                    g_c = gt == c
+                    inter[c] += np.logical_and(p_c, g_c).sum()
+                    union[c] += np.logical_or(p_c, g_c).sum()
+
+        valid_ious = [float(inter[c] / union[c]) for c in range(NUM_CLASSES) if union[c] > 0]
+        miou_s = float(np.mean(valid_ious)) if valid_ious else 0.0
+        acc_s = float(correct_pixels / max(total_pixels, 1))
+        per_seed.append(
+            {
+                "seed_idx": int(seed_tag) if seed_tag.isdigit() else seed_tag,
+                "num_masks": len(pairs),
+                "miou": round(miou_s, 4),
+                "pixel_acc": round(acc_s, 4),
+            }
+        )
+
+    mious = [r["miou"] for r in per_seed]
+    accs = [r["pixel_acc"] for r in per_seed]
+    return {
+        "num_masks": len(mask_stems),
+        "num_seeds": len(per_seed),
+        "miou_mean": round(float(np.mean(mious)), 4),
+        "miou_std": round(float(np.std(mious)), 4),
+        "pixel_acc_mean": round(float(np.mean(accs)), 4),
+        "pixel_acc_std": round(float(np.std(accs)), 4),
+        "per_seed": per_seed,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate Conditional Semantic-to-Landscape models.")
     parser.add_argument("--real_dir", type=str, required=True, help="Path to test/ real images")
@@ -172,6 +272,11 @@ def main() -> None:
     parser.add_argument("--out_dir", type=str, required=True)
     parser.add_argument("--image_size", type=int, default=256)
     parser.add_argument("--max_seg_eval", type=int, default=1000)
+    parser.add_argument(
+        "--mm_only",
+        action="store_true",
+        help="Only compute multi-seed semantic alignment (mIoU/Acc on mm_dir) and merge into existing metrics.json",
+    )
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -179,12 +284,32 @@ def main() -> None:
     device = get_device()
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    metrics_path = out_dir / "metrics.json"
+
+    if args.mm_only:
+        if not args.mm_dir:
+            raise ValueError("--mm_dir is required when --mm_only is set.")
+        results: Dict[str, object] = (
+            json.loads(metrics_path.read_text(encoding="utf-8")) if metrics_path.exists() else {}
+        )
+        mm_align = compute_multimodal_semantic_alignment(
+            Path(args.mm_dir), Path(args.mask_dir), device=device, image_size=args.image_size
+        )
+        if mm_align:
+            results["multimodal_alignment"] = mm_align
+            print(
+                f"[CondEval] Multi-seed mIoU ({mm_align['num_masks']} masks x {mm_align['num_seeds']} seeds): "
+                f"{mm_align['miou_mean']:.4f} ± {mm_align['miou_std']:.4f} | "
+                f"Pixel Acc: {mm_align['pixel_acc_mean']:.4f} ± {mm_align['pixel_acc_std']:.4f}"
+            )
+        save_json(results, metrics_path)
+        return
 
     real_paths = list_images(args.real_dir)
     gen_paths = list_images(args.gen_dir)
     print(f"[CondEval] Real: {len(real_paths)} | Gen: {len(gen_paths)} | Device: {device}")
 
-    results: Dict[str, object] = {
+    results = {
         "real_dir": str(args.real_dir),
         "gen_dir": str(args.gen_dir),
         "num_real": len(real_paths),
@@ -223,11 +348,22 @@ def main() -> None:
     results["per_class_iou"] = per_class
     print(f"[CondEval] mIoU: {miou:.4f} | Pixel Acc: {pixel_acc:.4f}")
 
-    # 3. Multi-modal Diversity (Cond-LPIPS)
+    # 3. Multi-modal Diversity (Cond-LPIPS) & Multi-seed Semantic Alignment (mIoU across seeds)
     if args.mm_dir:
         cond_lpips = compute_multimodal_lpips(Path(args.mm_dir), device=device, image_size=args.image_size)
         results["cond_lpips"] = round(cond_lpips, 4)
         print(f"[CondEval] Multi-modal Cond-LPIPS: {cond_lpips:.4f}")
+
+        mm_align = compute_multimodal_semantic_alignment(
+            Path(args.mm_dir), Path(args.mask_dir), device=device, image_size=args.image_size
+        )
+        if mm_align:
+            results["multimodal_alignment"] = mm_align
+            print(
+                f"[CondEval] Multi-seed mIoU ({mm_align['num_masks']} masks x {mm_align['num_seeds']} seeds): "
+                f"{mm_align['miou_mean']:.4f} ± {mm_align['miou_std']:.4f} | "
+                f"Pixel Acc: {mm_align['pixel_acc_mean']:.4f} ± {mm_align['pixel_acc_std']:.4f}"
+            )
 
     # 4. Merge timing stats
     if args.timing_json and Path(args.timing_json).exists():

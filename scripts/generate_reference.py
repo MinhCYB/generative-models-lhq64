@@ -1,6 +1,6 @@
 """Generate Reference Upper-Bound samples from a pretrained LHQ-256 Diffusers model.
 
-Outputs 64x64 lossless PNGs and timing stats so `eval.py` can score the external
+Outputs lossless PNGs and timing stats so `eval.py` can score the external
 pretrained baseline on the exact same `test/` split and resolution as our models.
 """
 

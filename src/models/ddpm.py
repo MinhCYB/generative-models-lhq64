@@ -211,6 +211,15 @@ class CompactUNet(nn.Module):
         return self.out_conv(F.silu(self.out_norm(u)))
 
 
+def dynamic_threshold(pred_x0: torch.Tensor, percentile: float = 0.995) -> torch.Tensor:
+    """Dynamic thresholding (Saharia et al., Imagen 2022) to curb oversaturation."""
+    b = pred_x0.size(0)
+    flat = pred_x0.abs().reshape(b, -1)
+    s = torch.quantile(flat, percentile, dim=1).clamp(min=1.0)
+    s = s.view(b, 1, 1, 1)
+    return pred_x0.clamp(-s, s) / s
+
+
 def make_beta_schedule(
     timesteps: int = 1000,
     schedule: str = "cosine",
@@ -334,6 +343,7 @@ class GaussianDiffusion(nn.Module):
         device: torch.device,
         steps: int = 50,
         eta: float = 0.0,
+        dynamic_thresh: bool = False,
         model_override: Optional[nn.Module] = None,
         noise: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
@@ -354,7 +364,10 @@ class GaussianDiffusion(nn.Module):
             with torch.amp.autocast("cuda", enabled=False):
                 alpha_bar_t = self.alphas_cumprod[t_cur].clamp(min=1e-5)
                 pred_x0 = (x - torch.sqrt(1.0 - alpha_bar_t) * pred_noise) / torch.sqrt(alpha_bar_t)
-                pred_x0 = pred_x0.clamp(-1.0, 1.0)
+                if dynamic_thresh:
+                    pred_x0 = dynamic_threshold(pred_x0, percentile=0.995)
+                else:
+                    pred_x0 = pred_x0.clamp(-1.0, 1.0)
 
                 if t_prev < 0:
                     x = pred_x0

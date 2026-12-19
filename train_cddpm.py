@@ -36,6 +36,7 @@ def evaluate_and_export(
     train_seconds: float,
     peak_vram_mb: float,
     use_amp: bool,
+    dynamic_thresh: bool = True,
     num_mm_masks: int = 50,
     mm_seeds: int = 5,
     max_test_gen: int = 4000,
@@ -56,7 +57,7 @@ def evaluate_and_export(
                 steps=sample_steps,
                 cfg_scale=cfg_scale,
                 eta=0.0,
-                dynamic_thresh=True,
+                dynamic_thresh=dynamic_thresh,
                 model_override=ema_unet,
             )
 
@@ -130,11 +131,13 @@ def evaluate_and_export(
         )
 
     stats = {
-        "model": f"ConditionalDDPM (DDIM-{sample_steps}, CFG={cfg_scale})",
+        "model": f"ConditionalDDPM (DDIM-{sample_steps}, CFG={cfg_scale}, DT={'on' if dynamic_thresh else 'off'})",
         "image_size": diffusion.model.image_size,
         "params": count_parameters(diffusion.model),
         "sample_steps": sample_steps,
         "cfg_scale": cfg_scale,
+        "dynamic_thresh": dynamic_thresh,
+        "seed": seed,
         "num_gen": saved,
         "train_seconds": round(train_seconds, 2),
         "peak_vram_mb": round(peak_vram_mb, 2),
@@ -164,6 +167,11 @@ def main() -> None:
     parser.add_argument("--min_snr_gamma", type=float, default=5.0)
     parser.add_argument("--p_uncond", type=float, default=0.1, help="CFG mask drop probability")
     parser.add_argument("--cfg_scale", type=float, default=2.0)
+    parser.add_argument(
+        "--no_dynamic_thresh",
+        action="store_true",
+        help="Disable Imagen dynamic thresholding and use static clamp(-1, 1) during CFG DDIM sampling",
+    )
     parser.add_argument("--sample_steps", type=int, default=50)
     parser.add_argument("--ema_decay", type=float, default=0.999)
     parser.add_argument("--num_workers", type=int, default=2)
@@ -230,6 +238,7 @@ def main() -> None:
             train_seconds=state.get("train_seconds", 0.0),
             peak_vram_mb=state.get("peak_vram_mb", 0.0),
             use_amp=use_amp,
+            dynamic_thresh=not args.no_dynamic_thresh,
             max_test_gen=args.max_test_gen,
         )
         return
@@ -355,6 +364,7 @@ def main() -> None:
         train_seconds=total_train_seconds,
         peak_vram_mb=peak_vram_mb,
         use_amp=use_amp,
+        dynamic_thresh=not args.no_dynamic_thresh,
         max_test_gen=args.max_test_gen,
     )
 

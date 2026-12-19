@@ -1,11 +1,11 @@
-"""Unified evaluation pipeline for all generative models on LHQ 64x64.
+"""Unified evaluation pipeline for all generative models on LHQ (64/128/256).
 
 Computes:
   - FID & KID (mean ± std) via torch-fidelity
   - Improved Precision & Recall (Kynkaanniemi et al., 2019) on Inception-v3 features
   - Intra-set LPIPS diversity (generated vs real reference)
   - Uncurated 8x8 sample grid
-  - Nearest-Neighbor memorization check against training set
+  - Nearest-Neighbor memorization check (Gen->Train vs Test->Train baseline) on Inception-v3 features
   - Merges sampling_stats.json (params, train time, VRAM, ms/img, imgs/sec) into metrics.json
 """
 
@@ -198,32 +198,108 @@ def save_uncurated_grid(paths: List[Path], out_path: Path, image_size: int = 128
     save_image_grid(torch.stack(tensors), out_path, nrow=8)
 
 
+def _max_cosine_nn(
+    query_feats: np.ndarray,
+    ref_feats: np.ndarray,
+    chunk_size: int = 256,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute max cosine similarity and argmax index for each query against ref_feats."""
+    q_norm = F.normalize(torch.from_numpy(query_feats).float(), dim=1)
+    r_norm = F.normalize(torch.from_numpy(ref_feats).float(), dim=1)
+    best_sims = []
+    best_idxs = []
+    for start in range(0, q_norm.size(0), chunk_size):
+        sims = q_norm[start : start + chunk_size] @ r_norm.T
+        vals, idx = sims.max(dim=1)
+        best_sims.append(vals.numpy())
+        best_idxs.append(idx.numpy())
+    return np.concatenate(best_sims, axis=0), np.concatenate(best_idxs, axis=0)
+
+
+def _summarize_sims(sims: np.ndarray) -> Dict[str, float]:
+    return {
+        "mean": round(float(np.mean(sims)), 4),
+        "std": round(float(np.std(sims)), 4),
+        "median": round(float(np.median(sims)), 4),
+        "p95": round(float(np.percentile(sims, 95)), 4),
+        "max": round(float(np.max(sims)), 4),
+    }
+
+
+def _save_nn_histogram(
+    gen_sims: np.ndarray,
+    test_sims: np.ndarray | None,
+    out_path: Path,
+) -> None:
+    """Save histogram comparing Gen->Train vs Test->Train nearest-neighbor cosine similarity."""
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except Exception:
+        return
+
+    fig, ax = plt.subplots(figsize=(6.5, 4.0), dpi=150)
+    bins = np.linspace(0.5, 1.0, 41)
+    ax.hist(
+        gen_sims,
+        bins=bins,
+        alpha=0.65,
+        density=True,
+        label=f"Gen → Train (mean={gen_sims.mean():.3f}, p95={np.percentile(gen_sims, 95):.3f})",
+    )
+    if test_sims is not None and len(test_sims) > 0:
+        ax.hist(
+            test_sims,
+            bins=bins,
+            alpha=0.55,
+            density=True,
+            label=f"Test → Train (mean={test_sims.mean():.3f}, p95={np.percentile(test_sims, 95):.3f})",
+        )
+    ax.set_xlabel("Max Cosine Similarity (Inception-v3 2048-D)")
+    ax.set_ylabel("Density")
+    ax.set_title("Nearest-Neighbor Similarity Distribution vs. Training Set")
+    ax.legend(frameon=True)
+    ax.grid(alpha=0.25)
+    fig.tight_layout()
+    fig.savefig(out_path)
+    plt.close(fig)
+
+
 def run_nearest_neighbor_check(
     gen_paths: List[Path],
     gen_feats: np.ndarray,
     train_dir: str | Path,
     out_path: Path,
     device: torch.device,
-    image_size: int = 128,
-    num_queries: int = 8,
-    max_train_ref: int = 4000,
+    real_feats: np.ndarray | None = None,
+    image_size: int = 256,
+    num_queries: int = 1000,
+    num_visual_pairs: int = 8,
+    max_train_ref: int = 0,
+    batch_size: int = 64,
     seed: int = 42,
-) -> float:
-    """Find nearest training-set neighbors (cosine similarity) to verify non-memorization."""
+) -> Dict[str, object]:
+    """Find nearest training-set neighbors (Inception-v3 cosine similarity) + Test->Train baseline."""
     train_paths = list_images(train_dir)
     rng = random.Random(seed)
-    if len(train_paths) > max_train_ref:
+    if max_train_ref > 0 and len(train_paths) > max_train_ref:
         train_paths = rng.sample(train_paths, max_train_ref)
 
-    train_feats = extract_inception_features(train_paths, device=device)
+    train_feats = extract_inception_features(train_paths, device=device, batch_size=batch_size)
 
-    q_indices = rng.sample(range(len(gen_paths)), min(num_queries, len(gen_paths)))
-    q_feats = F.normalize(torch.from_numpy(gen_feats[q_indices]).float(), dim=1)
-    t_feats = F.normalize(torch.from_numpy(train_feats).float(), dim=1)
+    n_q = min(num_queries, len(gen_paths))
+    q_indices = rng.sample(range(len(gen_paths)), n_q)
+    gen_sims, gen_best_idx = _max_cosine_nn(gen_feats[q_indices], train_feats)
 
-    sims = q_feats @ t_feats.T
-    best_sims, best_idx = sims.max(dim=1)
+    test_sims = None
+    if real_feats is not None and len(real_feats) > 0:
+        n_rq = min(num_queries, len(real_feats))
+        rq_indices = rng.sample(range(len(real_feats)), n_rq)
+        test_sims, _ = _max_cosine_nn(real_feats[rq_indices], train_feats)
 
+    # Visual 8x2 grid using first num_visual_pairs queries
     tfm = transforms.Compose(
         [
             transforms.Resize((image_size, image_size)),
@@ -231,20 +307,32 @@ def run_nearest_neighbor_check(
             transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5]),
         ]
     )
-
+    vis_n = min(num_visual_pairs, n_q)
     top_row, bot_row = [], []
-    for qi, ti in zip(q_indices, best_idx.tolist()):
+    for qi, ti in zip(q_indices[:vis_n], gen_best_idx[:vis_n].tolist()):
         with Image.open(gen_paths[qi]) as g_img, Image.open(train_paths[ti]) as t_img:
             top_row.append(tfm(g_img.convert("RGB")))
             bot_row.append(tfm(t_img.convert("RGB")))
 
     grid_tensors = torch.stack(top_row + bot_row)
     save_image_grid(grid_tensors, out_path, nrow=len(top_row))
-    return float(best_sims.mean().item())
+
+    hist_path = out_path.parent / "nn_similarity_hist.png"
+    _save_nn_histogram(gen_sims, test_sims, hist_path)
+
+    stats: Dict[str, object] = {
+        "feature_space": "inception_v3_pool3_2048d",
+        "num_queries": n_q,
+        "num_train_ref": len(train_paths),
+        "gen_to_train": _summarize_sims(gen_sims),
+    }
+    if test_sims is not None:
+        stats["test_to_train"] = _summarize_sims(test_sims)
+    return stats
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Unified evaluation script for LHQ 64x64 models.")
+    parser = argparse.ArgumentParser(description="Unified evaluation script for LHQ (64/128/256) models.")
     parser.add_argument("--real_dir", type=str, required=True, help="Path to test/ real images")
     parser.add_argument("--gen_dir", type=str, required=True, help="Path to generated PNGs")
     parser.add_argument("--train_dir", type=str, default="", help="Optional train/ dir for NN check")
@@ -252,6 +340,18 @@ def main() -> None:
     parser.add_argument("--out_dir", type=str, required=True, help="Output directory for metrics & plots")
     parser.add_argument("--image_size", type=int, default=256)
     parser.add_argument("--lpips_pairs", type=int, default=1000)
+    parser.add_argument("--nn_queries", type=int, default=1000, help="Number of query images for NN memorization check")
+    parser.add_argument(
+        "--nn_max_train",
+        type=int,
+        default=0,
+        help="Max training images for NN check (0 = use all training images)",
+    )
+    parser.add_argument(
+        "--nn_only",
+        action="store_true",
+        help="Only run the Nearest-Neighbor memorization check and merge into existing metrics.json",
+    )
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--skip_real_lpips", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
@@ -266,7 +366,37 @@ def main() -> None:
     gen_paths = list_images(args.gen_dir)
     print(f"[Eval] Real images: {len(real_paths)} | Generated images: {len(gen_paths)} | Device: {device}")
 
-    results: Dict[str, object] = {
+    metrics_path = out_dir / "metrics.json"
+    if args.nn_only:
+        if not args.train_dir:
+            raise ValueError("--train_dir is required when --nn_only is set.")
+        results: Dict[str, object] = (
+            json.loads(metrics_path.read_text(encoding="utf-8")) if metrics_path.exists() else {}
+        )
+        real_feats = extract_inception_features(real_paths, device=device, batch_size=args.batch_size)
+        gen_feats = extract_inception_features(gen_paths, device=device, batch_size=args.batch_size)
+        nn_stats = run_nearest_neighbor_check(
+            gen_paths,
+            gen_feats,
+            train_dir=args.train_dir,
+            out_path=out_dir / "nearest_neighbors_8x2.png",
+            device=device,
+            real_feats=real_feats,
+            image_size=args.image_size,
+            num_queries=args.nn_queries,
+            max_train_ref=args.nn_max_train,
+            batch_size=args.batch_size,
+            seed=args.seed,
+        )
+        results["mean_nn_cosine_sim"] = nn_stats["gen_to_train"]["mean"]
+        results["nn_memorization"] = nn_stats
+        save_json(results, metrics_path)
+        print(f"[Eval] NN Memorization (Gen->Train): {nn_stats['gen_to_train']}")
+        if "test_to_train" in nn_stats:
+            print(f"[Eval] NN Baseline (Test->Train):   {nn_stats['test_to_train']}")
+        return
+
+    results = {
         "real_dir": str(args.real_dir),
         "gen_dir": str(args.gen_dir),
         "num_real": len(real_paths),
@@ -327,17 +457,24 @@ def main() -> None:
 
     # 5. Nearest-Neighbor Memorization Check
     if args.train_dir:
-        mean_nn_sim = run_nearest_neighbor_check(
+        nn_stats = run_nearest_neighbor_check(
             gen_paths,
             gen_feats,
             train_dir=args.train_dir,
             out_path=out_dir / "nearest_neighbors_8x2.png",
             device=device,
+            real_feats=real_feats,
             image_size=args.image_size,
+            num_queries=args.nn_queries,
+            max_train_ref=args.nn_max_train,
+            batch_size=args.batch_size,
             seed=args.seed,
         )
-        results["mean_nn_cosine_sim"] = round(mean_nn_sim, 4)
-        print(f"[Eval] Mean Nearest-Neighbor Cosine Similarity: {mean_nn_sim:.4f}")
+        results["mean_nn_cosine_sim"] = nn_stats["gen_to_train"]["mean"]
+        results["nn_memorization"] = nn_stats
+        print(f"[Eval] NN Memorization (Gen->Train): {nn_stats['gen_to_train']}")
+        if "test_to_train" in nn_stats:
+            print(f"[Eval] NN Baseline (Test->Train):   {nn_stats['test_to_train']}")
 
     # 6. Merge sampling_stats.json if provided
     if args.timing_json and Path(args.timing_json).exists():

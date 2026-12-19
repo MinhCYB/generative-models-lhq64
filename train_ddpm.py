@@ -1,4 +1,4 @@
-"""Training, DDPM/DDIM sampling, and noise interpolation script for DDPM on LHQ 64x64."""
+"""Training, DDPM/DDIM sampling, and noise interpolation script for DDPM on LHQ (64/128/256)."""
 
 import argparse
 import time
@@ -38,6 +38,7 @@ def generate_samples_and_benchmark(
     train_seconds: float,
     peak_vram_mb: float,
     use_amp: bool,
+    dynamic_thresh: bool = False,
 ) -> None:
     """Generate PNG samples with DDPM or DDIM, noise interpolation grid, and timing stats."""
     ema_unet.eval()
@@ -57,6 +58,7 @@ def generate_samples_and_benchmark(
                 device,
                 steps=sample_steps,
                 eta=ddim_eta,
+                dynamic_thresh=dynamic_thresh,
                 model_override=ema_unet,
                 noise=noise,
             )
@@ -101,6 +103,7 @@ def generate_samples_and_benchmark(
                 device,
                 steps=min(sample_steps, 50),
                 eta=0.0,
+                dynamic_thresh=dynamic_thresh,
                 model_override=ema_unet,
                 noise=noises,
             )
@@ -112,6 +115,8 @@ def generate_samples_and_benchmark(
         "params": count_parameters(diffusion.model),
         "sampler": sampler,
         "sample_steps": diffusion.timesteps if sampler == "ddpm" else sample_steps,
+        "dynamic_thresh": dynamic_thresh,
+        "seed": seed,
         "num_gen": num_gen,
         "gen_batch_size": gen_batch_size,
         "train_seconds": round(train_seconds, 2),
@@ -126,7 +131,7 @@ def generate_samples_and_benchmark(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train compact DDPM on LHQ 64x64.")
+    parser = argparse.ArgumentParser(description="Train compact DDPM on LHQ (64/128/256).")
     parser.add_argument("--data_dir", type=str, default="data/lhq256_15k")
     parser.add_argument("--out_dir", type=str, default="outputs/ddpm")
     parser.add_argument("--image_size", type=int, default=256, choices=[64, 128, 256])
@@ -142,6 +147,11 @@ def main() -> None:
     parser.add_argument("--sampler", choices=["ddim", "ddpm"], default="ddim")
     parser.add_argument("--sample_steps", type=int, default=50)
     parser.add_argument("--ddim_eta", type=float, default=0.0)
+    parser.add_argument(
+        "--dynamic_thresh",
+        action="store_true",
+        help="Use Imagen dynamic thresholding (p=0.995) instead of static clamp(-1, 1) during DDIM sampling",
+    )
     parser.add_argument("--num_workers", type=int, default=2)
     parser.add_argument("--num_gen", type=int, default=4000)
     parser.add_argument("--gen_batch_size", type=int, default=64)
@@ -199,6 +209,7 @@ def main() -> None:
             train_seconds=state.get("train_seconds", 0.0),
             peak_vram_mb=state.get("peak_vram_mb", 0.0),
             use_amp=use_amp,
+            dynamic_thresh=args.dynamic_thresh,
         )
         return
 
@@ -310,6 +321,7 @@ def main() -> None:
         train_seconds=total_train_seconds,
         peak_vram_mb=peak_vram_mb,
         use_amp=use_amp,
+        dynamic_thresh=args.dynamic_thresh,
     )
 
 
