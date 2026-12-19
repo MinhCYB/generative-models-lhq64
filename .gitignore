@@ -27,6 +27,7 @@ wandb/
 # Local dev docs (keep on dev machine only)
 docs/*
 !docs/Nhom02_DeTai04.pdf
+!docs/Nhom02_DeTai04_Slides.pdf
 
 # OS / IDE
 .DS_Store
